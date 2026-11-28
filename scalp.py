@@ -1250,7 +1250,7 @@ async def handle_scalp_auto(request):
         return web.json_response({"error": "Mindestens eine Signalart wählen (normal / stark / extrem)"}, status=400)
     if new["enabled"] and not (new["long"] or new["short"]):
         return web.json_response({"error": "Mindestens eine Richtung wählen (Long / Short)"}, status=400)
-    if new["enabled"] and new["tf"] in SECOND_AGG and sym in BINANCE_FUTURES_ONLY_SYMBOLS:
+    if new["enabled"] and new["tf"] in SECOND_AGG and sym in BINANCE_FUTURES_ONLY_SYMBOLS and sym not in lighter_candles.COINS:
         return web.json_response({"error": f"{new['tf']} gibt es für {sym} nicht"}, status=400)
     if new["enabled"] and sym not in BINANCE_SYMBOL_MAP and sym not in lighter_candles.COINS:
         return web.json_response({"error": f"{sym} hat kein Binance-Paar – keine Signale möglich"}, status=400)
