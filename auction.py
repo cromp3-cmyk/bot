@@ -58,6 +58,7 @@ def _ar_params(cfg):
         "tp1_usd": max(0.0, _fl(cfg, "ar_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "ar_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "ar_tp3_usd", 15.0)),
         "tp1_pct": max(1.0, min(100.0, _fl(cfg, "ar_tp1_pct", 33))), "tp2_pct": max(1.0, min(100.0, _fl(cfg, "ar_tp2_pct", 33))),
         "be_usd": max(0.0, _fl(cfg, "ar_be_trigger_usd", 0.0)),
+        "trail_usd": max(0.0, _fl(cfg, "ar_trail_usd", 0.0)), "trail_start": max(0.0, _fl(cfg, "ar_trail_start_usd", 0.0)),
         "be": bool(cfg.get("ar_be_after_tp1", True)), "sl_to_tp1": bool(cfg.get("ar_sl_to_tp1_on_tp2", True)),
     }
 
@@ -188,6 +189,34 @@ def _ar_ladder(direction, entry, size, p):
     return [(px, pc) for px, pc in out]
 
 
+def _ar_better(direction, cur, new):
+    """Ist der neue Stop enger (in Gewinnrichtung) als der aktuelle? Ein Stop wird nie zurueckgenommen."""
+    if new is None:
+        return False
+    if cur is None:
+        return True
+    return new > cur if direction == "long" else new < cur
+
+
+def _ar_trail(direction, sl, entry, best, size, p):
+    """$-Trailing-Stop: folgt dem besten Kurs seit dem Einstieg im festen $-Abstand (ar_trail_usd).
+    Mit Startwert (ar_trail_start_usd > 0) beginnt er, sobald der Gewinn am besten Kurs den Startwert erreicht hat; ohne Startwert,
+    sobald der Gewinn den Abstand erreicht hat. Der Stop liegt nie unter (Long) bzw. ueber (Short) dem Einstieg und zieht nur nach."""
+    if p["trail_usd"] <= 0 or not size or best is None or not entry:
+        return sl
+    dist = p["trail_usd"] / size
+    cand = best - dist if direction == "long" else best + dist
+    start = p["trail_start"]
+    if start > 0:
+        gain = (best - entry) * size if direction == "long" else (entry - best) * size
+        if gain < start:
+            return sl
+    elif (direction == "long" and cand < entry) or (direction == "short" and cand > entry):
+        return sl
+    cand = max(cand, entry) if direction == "long" else min(cand, entry)
+    return cand if _ar_better(direction, sl, cand) else sl
+
+
 def _allowed(target, p):
     return not ((target == "long" and p["direction"] == "short_only") or (target == "short" and p["direction"] == "long_only"))
 
@@ -201,6 +230,7 @@ def _ar_reset_state(st):
     st["ar_be"] = False
     st["ar_entries"] = 0
     st["ar_last_entry"] = None
+    st["ar_best"] = None
 
 
 async def check_ar_sl_tp(symbol, price):
@@ -210,10 +240,19 @@ async def check_ar_sl_tp(symbol, price):
     if pos is None or price is None:
         return
     p = _ar_params(cfg)
+    if p["trail_usd"] > 0 and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
+        best = st.get("ar_best")
+        best = price if best is None else (max(best, price) if pos == "long" else min(best, price))
+        st["ar_best"] = best
+        old_sl = st.get("ar_sl_price")
+        new_sl = _ar_trail(pos, old_sl, st["avg_entry_price"], best, st["total_coin_size"], p)
+        if _ar_better(pos, old_sl, new_sl):
+            st["ar_sl_price"], st["ar_be"] = new_sl, "trail"
+            debug_log(f"🪜 [{symbol}] Auction Range Migration Trailing-Stop nachgezogen: {round(new_sl, 6)} ({p['trail_usd']:g} $ hinter {round(best, 6)})")
     sl, tp = st.get("ar_sl_price"), st.get("ar_tp_price")
     if sl is not None and ((pos == "long" and price <= sl) or (pos == "short" and price >= sl)):
         prot = st.get("ar_be")
-        reason = "SL-TP1" if prot == "tp1" else "BREAKEVEN" if prot else "SL"
+        reason = "SL-TP1" if prot == "tp1" else "TRAIL" if prot == "trail" else "BREAKEVEN" if prot else "SL"
         debug_log(f"🚪 [{symbol}] Auction Range Migration {reason}: {pos.upper()} @ {price} (Ziel war {round(sl, 6)})")
         await execute_exit(symbol, price, reason)
         if st["position"] is None:
@@ -224,7 +263,7 @@ async def check_ar_sl_tp(symbol, price):
     if p["be_usd"] > 0 and not st.get("ar_be") and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
         entry_, size_ = st["avg_entry_price"], st["total_coin_size"]
         pnl_ = ((price - entry_) if pos == "long" else (entry_ - price)) * size_
-        if pnl_ >= p["be_usd"]:
+        if pnl_ >= p["be_usd"] and _ar_better(pos, st.get("ar_sl_price"), entry_):
             st["ar_sl_price"], st["ar_be"] = entry_, "be"
             debug_log(f"📡 [{symbol}] Auction Range Migration: {round(pnl_, 2)} $ Gewinn erreicht (Ziel {p['be_usd']:g} $) - SL auf Einstieg {round(entry_, 6)}")
     tps = st.get("ar_tps") or []
@@ -244,10 +283,10 @@ async def check_ar_sl_tp(symbol, price):
             done += 1
             st["ar_tp_done"] = done
             debug_log(f"📡 [{symbol}] Auction Range Migration TP{done} erreicht - {pct:g}% geschlossen")
-            if done == 1 and p["be"] and st.get("avg_entry_price"):
+            if done == 1 and p["be"] and st.get("avg_entry_price") and _ar_better(pos, st.get("ar_sl_price"), st["avg_entry_price"]):
                 st["ar_sl_price"], st["ar_be"] = st["avg_entry_price"], "be"
                 debug_log(f"📡 [{symbol}] Auction Range Migration TP1 erreicht - SL auf Break-Even")
-            elif done == 2 and p["sl_to_tp1"]:
+            elif done == 2 and p["sl_to_tp1"] and _ar_better(pos, st.get("ar_sl_price"), tps[0]):
                 st["ar_sl_price"], st["ar_be"] = tps[0], "tp1"
                 debug_log(f"📡 [{symbol}] Auction Range Migration TP2 erreicht - SL auf TP1")
         return
@@ -414,7 +453,7 @@ async def ar_poll_loop(symbol):
                         last_heartbeat = now
                         debug_log(f"💓 [{symbol}] Auction Range Migration aktiv: {resolution}, ATR {p['atr']}, Drive {p['drive']}, Persistenz {p['persist']}, "
                                   f"Ausstieg={p['exit_mode']}, "
-                                  f"SL=${p['sl_usd']} TP=${p['tp_usd']}, Preis={closed_c[-1]}")
+                                  f"SL=${p['sl_usd']} TP=${p['tp_usd']} Trail=${p['trail_usd']}/ab ${p['trail_start']}, Preis={closed_c[-1]}")
                     if last_processed_ts is None:
                         new_indices = [len(closed_ts) - 1]
                         first_run = True
@@ -448,14 +487,14 @@ def _ar_simulate(candles, cfg, bull, bear, xdn, xup, start_i, p):
         size = (margin * leverage) / price
         sl, tp = _ar_levels(direction, price, size, p)
         return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp,
-                "tps": _ar_ladder(direction, price, size, p), "done": 0, "prot": False, "entries": 1, "last": price}
+                "tps": _ar_ladder(direction, price, size, p), "done": 0, "prot": False, "entries": 1, "last": price, "best": price}
 
     for i in range(max(start_i, 1), n):
         if position is not None and position["entry_i"] < i:
             d, e, sl, tp = position["dir"], position["entry"], position["sl"], position["tp"]
             if sl is not None and ((d == "long" and l[i] <= sl) or (d == "short" and h[i] >= sl)):
                 prot = position["prot"]
-                _bt_close_trade(trades, d, e, sl, position["size"], i, position["entry_i"], "SL-TP1" if prot == "tp1" else "BREAKEVEN" if prot else "SL", ts=ts)
+                _bt_close_trade(trades, d, e, sl, position["size"], i, position["entry_i"], "SL-TP1" if prot == "tp1" else "TRAIL" if prot == "trail" else "BREAKEVEN" if prot else "SL", ts=ts)
                 position = None
                 if not prot:
                     cool_until = ts[i] + cooldown_ms
@@ -474,13 +513,19 @@ def _ar_simulate(candles, cfg, bull, bear, xdn, xup, start_i, p):
                     _bt_close_trade(trades, d, e, px, cs, i, position["entry_i"], f"TP{k + 1}", ts=ts)
                     position["size"] -= cs
                     position["done"] = k + 1
-                    if k == 0 and p["be"]:
+                    if k == 0 and p["be"] and _ar_better(d, position["sl"], e):
                         position["sl"], position["prot"] = e, "be"
-                    elif k == 1 and p["sl_to_tp1"]:
+                    elif k == 1 and p["sl_to_tp1"] and _ar_better(d, position["sl"], lad[0][0]):
                         position["sl"], position["prot"] = lad[0][0], "tp1"
             elif tp is not None and ((d == "long" and h[i] >= tp) or (d == "short" and l[i] <= tp)):
                 _bt_close_trade(trades, d, e, tp, position["size"], i, position["entry_i"], "TP", ts=ts)
                 position = None
+            if position is not None and p["trail_usd"] > 0:
+                # bester Kurs dieser Kerze (Hoch/Tief) -> Trail-Stop, gilt ab der naechsten Kerze
+                position["best"] = max(position["best"], h[i]) if d == "long" else min(position["best"], l[i])
+                new_sl = _ar_trail(d, position["sl"], position["entry"], position["best"], position["size"], p)
+                if _ar_better(d, position["sl"], new_sl):
+                    position["sl"], position["prot"] = new_sl, "trail"
             if position is not None and p["be_usd"] > 0 and not position["prot"]:
                 # Gewinn-Schwelle in $ erreicht (Hoch/Tief der Kerze) -> SL auf Einstieg, gilt ab der naechsten Kerze
                 move = p["be_usd"] / position["size"]
@@ -615,6 +660,7 @@ AR_MC_PARAMS = {   # Kurzschluessel (= Schluessel in _ar_params) -> (Config-Schl
     "drive": ("ar_drive_len", int, 0), "persist": ("ar_persist_len", int, 0), "min_mig": ("ar_min_migration", float, 3),
     "persist_inf": ("ar_persist_inf", float, 2), "thr": ("ar_reversal_thr", float, 3), "overlap": ("ar_overlap_len", int, 0),
     "prot": ("ar_overlap_prot", float, 2), "be_usd": ("ar_be_trigger_usd", float, 2),
+    "trail_usd": ("ar_trail_usd", float, 2), "trail_start": ("ar_trail_start_usd", float, 2),
     "sl_usd": ("ar_sl_usd", float, 2), "tp_usd": ("ar_tp_usd", float, 2),
     "tp1_usd": ("ar_tp1_usd", float, 2), "tp2_usd": ("ar_tp2_usd", float, 2), "tp3_usd": ("ar_tp3_usd", float, 2),
     "tp1_pct": ("ar_tp1_pct", float, 0), "tp2_pct": ("ar_tp2_pct", float, 0),
@@ -624,7 +670,7 @@ AR_MC_MIN_RELIABLE_TRADES = 5
 AR_MC_TEST_FRACTION = 0.3
 AR_MC_MAX_CANDLES = 80_000
 AR_MC_TIME_BUDGET = 70
-_AR_MC_ZERO_OK = ("be_usd", "sl_usd", "tp_usd", "tp1_usd", "tp2_usd", "tp3_usd", "prot", "min_mig")
+_AR_MC_ZERO_OK = ("be_usd", "trail_usd", "trail_start", "sl_usd", "tp_usd", "tp1_usd", "tp2_usd", "tp3_usd", "prot", "min_mig")
 
 
 def _ar_mc_compute(candles, cfg, combos, base_p, start_i, exclude_top_n, deadline):
