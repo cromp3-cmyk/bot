@@ -18,7 +18,7 @@ from bot_core import (
     position_sync_loop,
 )
 from strategies import (
-    trading_loop, binance_1s_poll_loop, ab_poll_loop, er_poll_loop, mt_poll_loop, rsi_poll_loop, mvwap_poll_loop, scalp_poll_loop,
+    trading_loop, binance_1s_poll_loop, ab_poll_loop, er_poll_loop, mt_poll_loop, scalp_poll_loop,
     liq_poll_loop, wa_poll_loop, load_binance_ban_state,
 )
 from pure_momentum import pm_poll_loop
@@ -183,8 +183,6 @@ async def main():
         *[lb_poll_loop(s) for s in SYMBOLS],
         *[tfl_poll_loop(s) for s in SYMBOLS],
         *[rlm_poll_loop(s) for s in SYMBOLS],
-        *[rsi_poll_loop(s) for s in SYMBOLS],
-        *[mvwap_poll_loop(s) for s in SYMBOLS],
         *[grid_scalp_poll_loop(s) for s in SYMBOLS],
         *[scalp_poll_loop(s) for s in SYMBOLS],
         *[liq_poll_loop(s) for s in SYMBOLS],

@@ -668,93 +668,6 @@ def default_config():
         "rlm_trend_mode": os.getenv("RLM_TREND_MODE", "swing"),      # swing | intern
         "rlm_trend_ilen": 4, "rlm_trend_slen": 50,
 
-        # ================= RSI Signal =================
-        # Reine Handelsidee: RSI < oversold -> long, RSI > overbought -> short. Ausstieg identisch
-        # zu Al-Shatris Wechsel-System (Gegen-Signal dreht die Position, optionaler $-SL,
-        # optionales "SL auf Einstieg"). Trendfilter kommen aus dem generischen Filter-Baukasten -
-        # SuperTrend (eigene, meist hoehere Zeiteinheit), ADX (Trendstaerke/-richtung), MACD
-        # (bullisch/baerisch) - jeder einzeln zu- und abschaltbar.
-        "rsi_resolution": os.getenv("RSI_RESOLUTION", "5m"),
-        "rsi_length": int(os.getenv("RSI_LENGTH", "14")),
-        "rsi_oversold": float(os.getenv("RSI_OVERSOLD", "30")),
-        "rsi_overbought": float(os.getenv("RSI_OVERBOUGHT", "70")),
-        "rsi_direction_mode": os.getenv("RSI_DIRECTION_MODE", "both"),
-        "rsi_sl_enabled": os.getenv("RSI_SL_ENABLED", "true").lower() == "true",
-        "rsi_sl_manual_usd": float(os.getenv("RSI_SL_MANUAL_USD", "5.0")),
-        "rsi_be_enabled": os.getenv("RSI_BE_ENABLED", "false").lower() == "true",
-        "rsi_be_trigger_usd": float(os.getenv("RSI_BE_TRIGGER_USD", "5.0")),
-        "rsi_tp_enabled": os.getenv("RSI_TP_ENABLED", "false").lower() == "true",
-        "rsi_tp_manual_usd": float(os.getenv("RSI_TP_MANUAL_USD", "10.0")),
-        "rsi_sl_cooldown_seconds": float(os.getenv("RSI_SL_COOLDOWN_SECONDS", "30")),
-        "rsi_supertrend_filter_enabled": os.getenv("RSI_SUPERTREND_FILTER_ENABLED", "false").lower() == "true",
-        "rsi_supertrend_filter_resolution": os.getenv("RSI_SUPERTREND_FILTER_RESOLUTION", "15m"),
-        "rsi_supertrend_filter_multiplier": float(os.getenv("RSI_SUPERTREND_FILTER_MULTIPLIER", "3.0")),
-        "rsi_supertrend_filter_atr_period": int(os.getenv("RSI_SUPERTREND_FILTER_ATR_PERIOD", "10")),
-        "rsi_adx_filter_enabled": os.getenv("RSI_ADX_FILTER_ENABLED", "false").lower() == "true",
-        "rsi_adx_filter_length": int(os.getenv("RSI_ADX_FILTER_LENGTH", "14")),
-        "rsi_adx_filter_threshold": float(os.getenv("RSI_ADX_FILTER_THRESHOLD", "20")),
-        "rsi_adx_filter_directional": os.getenv("RSI_ADX_FILTER_DIRECTIONAL", "true").lower() == "true",
-        "rsi_macd_filter_enabled": os.getenv("RSI_MACD_FILTER_ENABLED", "false").lower() == "true",
-        "rsi_macd_filter_fast": int(os.getenv("RSI_MACD_FILTER_FAST", "12")),
-        "rsi_macd_filter_slow": int(os.getenv("RSI_MACD_FILTER_SLOW", "26")),
-        "rsi_macd_filter_signal": int(os.getenv("RSI_MACD_FILTER_SIGNAL", "9")),
-
-        # ================= Multi-VWAP Money-Flow Signal =================
-        # Composite-Oszillator aus Daily/Weekly/Monthly-VWAP-Abweichung + MFI/CMF (Original-
-        # Pine-Skript), EMA-geglaettet. Buy/Sell = der Oszillator dreht die Richtung. Ausstieg/
-        # Filter identisch zu RSI Signal (Wechsel-System, $-SL/-TP, Break-Even, SuperTrend/ADX/MACD).
-        "mvwap_resolution": os.getenv("MVWAP_RESOLUTION", "5m"),
-        "mvwap_use_daily": os.getenv("MVWAP_USE_DAILY", "true").lower() == "true",
-        "mvwap_use_weekly": os.getenv("MVWAP_USE_WEEKLY", "true").lower() == "true",
-        "mvwap_use_monthly": os.getenv("MVWAP_USE_MONTHLY", "true").lower() == "true",
-        "mvwap_w_daily": float(os.getenv("MVWAP_W_DAILY", "0.5")),
-        "mvwap_w_weekly": float(os.getenv("MVWAP_W_WEEKLY", "0.3")),
-        "mvwap_w_monthly": float(os.getenv("MVWAP_W_MONTHLY", "0.2")),
-        "mvwap_mf_source": os.getenv("MVWAP_MF_SOURCE", "MFI"),
-        "mvwap_mf_length": int(os.getenv("MVWAP_MF_LENGTH", "14")),
-        "mvwap_cmf_length": int(os.getenv("MVWAP_CMF_LENGTH", "20")),
-        "mvwap_mf_weight": float(os.getenv("MVWAP_MF_WEIGHT", "0.35")),
-        "mvwap_smooth_len": int(os.getenv("MVWAP_SMOOTH_LEN", "3")),
-        "mvwap_use_zone_filter": os.getenv("MVWAP_USE_ZONE_FILTER", "false").lower() == "true",
-        "mvwap_ob_level": float(os.getenv("MVWAP_OB_LEVEL", "2.0")),
-        "mvwap_os_level": float(os.getenv("MVWAP_OS_LEVEL", "-2.0")),
-        "mvwap_direction_mode": os.getenv("MVWAP_DIRECTION_MODE", "both"),
-        "mvwap_max_entries": int(os.getenv("MVWAP_MAX_ENTRIES", "1")),
-        "mvwap_nachkauf_min_abstand_usd": float(os.getenv("MVWAP_NACHKAUF_MIN_ABSTAND_USD", "0")),  # 0 = aus
-        "mvwap_sl_enabled": os.getenv("MVWAP_SL_ENABLED", "true").lower() == "true",
-        "mvwap_sl_manual_usd": float(os.getenv("MVWAP_SL_MANUAL_USD", "5.0")),
-        "mvwap_tp_enabled": os.getenv("MVWAP_TP_ENABLED", "false").lower() == "true",
-        "mvwap_tp_manual_usd": float(os.getenv("MVWAP_TP_MANUAL_USD", "10.0")),
-        "mvwap_be_enabled": os.getenv("MVWAP_BE_ENABLED", "false").lower() == "true",
-        "mvwap_be_trigger_usd": float(os.getenv("MVWAP_BE_TRIGGER_USD", "5.0")),
-        "mvwap_sl_cooldown_seconds": float(os.getenv("MVWAP_SL_COOLDOWN_SECONDS", "30")),
-        "mvwap_supertrend_filter_enabled": os.getenv("MVWAP_SUPERTREND_FILTER_ENABLED", "false").lower() == "true",
-        "mvwap_supertrend_filter_resolution": os.getenv("MVWAP_SUPERTREND_FILTER_RESOLUTION", "15m"),
-        "mvwap_supertrend_filter_multiplier": float(os.getenv("MVWAP_SUPERTREND_FILTER_MULTIPLIER", "3.0")),
-        "mvwap_supertrend_filter_atr_period": int(os.getenv("MVWAP_SUPERTREND_FILTER_ATR_PERIOD", "10")),
-        "mvwap_adx_filter_enabled": os.getenv("MVWAP_ADX_FILTER_ENABLED", "false").lower() == "true",
-        "mvwap_adx_filter_length": int(os.getenv("MVWAP_ADX_FILTER_LENGTH", "14")),
-        "mvwap_adx_filter_threshold": float(os.getenv("MVWAP_ADX_FILTER_THRESHOLD", "20")),
-        "mvwap_adx_filter_directional": os.getenv("MVWAP_ADX_FILTER_DIRECTIONAL", "true").lower() == "true",
-        "mvwap_adx_filter_mode": os.getenv("MVWAP_ADX_FILTER_MODE", "require_trend"),  # "require_trend" (Standard, alt) oder "avoid_trend" (neu - pausiert bei starkem Trend)
-        "mvwap_macd_filter_enabled": os.getenv("MVWAP_MACD_FILTER_ENABLED", "false").lower() == "true",
-        "mvwap_macd_filter_fast": int(os.getenv("MVWAP_MACD_FILTER_FAST", "12")),
-        "mvwap_macd_filter_slow": int(os.getenv("MVWAP_MACD_FILTER_SLOW", "26")),
-        "mvwap_macd_filter_signal": int(os.getenv("MVWAP_MACD_FILTER_SIGNAL", "9")),
-        # RSI-Ueberdehnungsfilter (aus dem Pine-Skript "MVWAP-MF Osc" portiert): Long erst wenn RSI
-        # unter os_level, Short erst wenn RSI ueber ob_level - zusaetzlich zur bestehenden OB/OS-
-        # Zone auf dem Oszillator selbst (mvwap_use_zone_filter), unabhaengig davon an/abschaltbar.
-        "mvwap_rsi_filter_enabled": os.getenv("MVWAP_RSI_FILTER_ENABLED", "false").lower() == "true",
-        "mvwap_rsi_filter_length": int(os.getenv("MVWAP_RSI_FILTER_LENGTH", "14")),
-        "mvwap_rsi_filter_os_level": float(os.getenv("MVWAP_RSI_FILTER_OS_LEVEL", "30")),
-        "mvwap_rsi_filter_ob_level": float(os.getenv("MVWAP_RSI_FILTER_OB_LEVEL", "70")),
-        # Cloud-Filter (VWAP-Deviation-Baender, aus dem "[Hoss] VWAP+RSI+Hull+DI System"-Skript
-        # portiert): Short erst wenn der Kurs zuvor das obere Band beruehrt hat, Long erst nach
-        # Beruehrung des unteren Bandes - bleibt scharf geschaltet bis zur jeweiligen Gegenseite.
-        "mvwap_cloud_filter_enabled": os.getenv("MVWAP_CLOUD_FILTER_ENABLED", "false").lower() == "true",
-        "mvwap_cloud_filter_length": int(os.getenv("MVWAP_CLOUD_FILTER_LENGTH", "60")),
-        "mvwap_cloud_filter_dev_mult": float(os.getenv("MVWAP_CLOUD_FILTER_DEV_MULT", "2.0")),
-        "mvwap_cloud_filter_touch_arm": os.getenv("MVWAP_CLOUD_FILTER_TOUCH_ARM", "false").lower() == "true",
         # Ausstiegs-Modus: "flip" = Wechsel bei Gegen-Signal (immer im Markt) + optionaler fester
         # Dollar-SL; "plan" = wie das Original-Skript (ATR-SL + TP1/TP2/TP3 mit Teilverkaeufen).
         "ab_exit_mode": os.getenv("AB_EXIT_MODE", "flip"),
@@ -1028,8 +941,6 @@ PERSISTED_STATE_KEYS = [
     "ar_sl_price", "ar_tp_price", "ar_sl_cooldown_until", "ar_tps", "ar_tp_pcts", "ar_tp_done", "ar_be", "ar_entries", "ar_last_entry",
     "pv_sl_price", "pv_tp_price", "pv_sl_cooldown_until", "pv_tps", "pv_tp_pcts", "pv_tp_done", "pv_be", "pv_entries", "pv_last_entry",
     "mt_sl_price", "mt_tp1_price", "mt_tp2_price", "mt_tp3_price", "mt_tp1_done", "mt_tp2_done", "mt_sl_cooldown_until",
-    "rsi_sl_price", "rsi_tp_price", "rsi_be_done", "rsi_sl_cooldown_until",
-    "mvwap_sl_price", "mvwap_tp_price", "mvwap_be_done", "mvwap_sl_cooldown_until",
     # Scalp VWAP OBV RSI: fehlte hier komplett (anders als bei allen anderen Strategien oben) -
     # nach jedem Neustart waren SL-Preis, TP1-Done und der Halfway-Lock-Status einer offenen
     # Scalp-Position weg, d.h. der Stop-Loss war bis zur naechsten geschlossenen Kerze faktisch
@@ -1228,8 +1139,6 @@ _STRATEGY_STATE_RESETS = {
     "rlm": ("rlm", "_rlm_reset_state"),
     "ab_breakout": ("strategies", "_ab_reset_state"),
     "ema_rsi": ("strategies", "_er_reset_state"),
-    "rsi_signal": ("strategies", "_rsi_reset_state"),
-    "mvwap_mf_signal": ("strategies", "_mvwap_reset_state"),
     "scalp_vwap_obv_rsi": ("strategies", "_scalp_reset_state"),
     "liquidity_waves": ("strategies", "_liq_reset_state"),
     "wellenanker": ("strategies", "_wa_reset_state"),
@@ -2362,8 +2271,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <option value="rlm">Reaction Level Matrix (Swing-Level mit Score, Einstieg bei Ablehnung an Unterstützung/Widerstand, SL/TP1-TP3 mit Teilverkäufen, Gegen-Signal dreht)</option>
       <option value="trendfolge">Trendfolge (Marktstruktur-Trend: im Aufwärtstrend bei jeder roten Kerze kaufen, im Abwärtstrend bei jeder grünen shorten, fester $-TP, Trendwechsel = schließen)</option>
       <option value="ema_rsi">EMA + RSI (Smart Money Zone Tracker: Schluss über/unter EMA + RSI über/unter Mittellinie, Swing-SL, TP1/TP2/TP3 mit Teilverkäufen)</option>
-      <option value="rsi_signal">RSI Signal (überverkauft/überkauft, Wechsel-System, optional SuperTrend-/ADX-/MACD-Filter)</option>
-      <option value="mvwap_mf_signal">Multi-VWAP Money-Flow Signal (VWAP+MFI/CMF-Oszillator dreht Richtung, Wechsel-System, optional SuperTrend-/ADX-/MACD-Filter)</option>
     </select>
   </div>
 
@@ -3154,280 +3061,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="rlm" data-requires="rlm_trend_filter" data-requires-not="off"><label>Pivot-Länge swing</label><input type="number" step="1" min="2" id="rlm_trend_slen"></div>
   <div data-mode="rlm"><label>Gegen-Signal dreht die Position</label><select class="cfg" id="rlm_reverse"><option value="true">Ja (wie im Original)</option><option value="false">Nein (Position bleibt bis SL/TP)</option></select></div>
 
-  <div data-mode="rsi_signal" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">
-    📶 <b>RSI Signal</b>: Long, sobald der RSI unter die Überverkauft-Schwelle fällt, Short sobald er über die Überkauft-Schwelle steigt. Ausstieg wie bei Al-Shatris Wechsel-Modus - der erste Long bleibt offen, bis das Gegen-Signal kommt, das dreht dann direkt. Optional ein fester Dollar-SL und "SL auf Einstieg bei Gewinn". Darunter drei unabhängig zuschaltbare Filter aus dem gemeinsamen Filter-Baukasten (auch für künftige Strategien wiederverwendbar).
-  </div>
-  <div data-mode="rsi_signal"><label>Zeitrahmen</label>
-    <select class="cfg" id="rsi_resolution">
-      <option value="5s">5 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option><option value="10s">10 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="15s">15 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="30s">30 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="45s">45 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="1m">1 Minute</option>
-      <option value="5m">5 Minuten</option>
-      <option value="15m">15 Minuten</option>
-      <option value="30m">30 Minuten</option>
-      <option value="1h">1 Stunde</option>
-      <option value="4h">4 Stunden</option>
-      <option value="custom">Eigene Minuten...</option>
-    </select>
-    <input type="number" step="1" min="1" id="rsi_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;">
-  </div>
-  <div data-mode="rsi_signal"><label>RSI-Periode</label><input type="number" step="1" min="2" id="rsi_length"></div>
-  <div data-mode="rsi_signal"><label>Überverkauft (Long-Schwelle)</label><input type="number" step="1" min="1" max="49" id="rsi_oversold"></div>
-  <div data-mode="rsi_signal"><label>Überkauft (Short-Schwelle)</label><input type="number" step="1" min="51" max="99" id="rsi_overbought"></div>
-  <div data-mode="rsi_signal"><label>Richtung</label>
-    <select class="cfg" id="rsi_direction_mode">
-      <option value="both">Beide</option>
-      <option value="long_only">Nur Long</option>
-      <option value="short_only">Nur Short</option>
-    </select>
-  </div>
-  <div data-mode="rsi_signal"><label>Stop-Loss (fester Dollar-Betrag)</label>
-    <select class="cfg" id="rsi_sl_enabled">
-      <option value="true">An</option>
-      <option value="false">Aus (Ausstieg nur per Gegen-Signal)</option>
-    </select>
-  </div>
-  <div data-mode="rsi_signal" data-requires="rsi_sl_enabled"><label>SL-Betrag ($ Verlust der Position)</label><input type="number" step="0.1" min="0.1" id="rsi_sl_manual_usd"></div>
-  <div data-mode="rsi_signal"><label>SL auf Einstieg bei Gewinn (Break-Even)</label>
-    <select class="cfg" id="rsi_be_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="rsi_signal" data-requires="rsi_be_enabled"><label>Gewinn-Schwelle ($ Gewinn der Position)</label><input type="number" step="0.1" min="0.1" id="rsi_be_trigger_usd"></div>
-  <div data-mode="rsi_signal"><label>Take-Profit (fester Dollar-Betrag)</label>
-    <select class="cfg" id="rsi_tp_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="rsi_signal" data-requires="rsi_tp_enabled"><label>TP-Betrag ($ Gewinn der Position)</label><input type="number" step="0.1" min="0.1" id="rsi_tp_manual_usd"></div>
-  <div data-mode="rsi_signal"><label>Cooldown nach SL (Sek.)</label><input type="number" step="1" id="rsi_sl_cooldown_seconds"></div>
 
-  <div data-mode="rsi_signal"><label>SuperTrend-Trendfilter (höhere Zeiteinheit)</label>
-    <select class="cfg" id="rsi_supertrend_filter_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="rsi_signal" data-requires="rsi_supertrend_filter_enabled"><label>Trendfilter-Zeiteinheit</label>
-    <select class="cfg" id="rsi_supertrend_filter_resolution">
-      <option value="5s">5 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option><option value="10s">10 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="15s">15 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="30s">30 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="45s">45 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="1m">1 Minute</option>
-      <option value="5m">5 Minuten</option>
-      <option value="15m">15 Minuten</option>
-      <option value="30m">30 Minuten</option>
-      <option value="1h">1 Stunde</option>
-      <option value="4h">4 Stunden</option>
-      <option value="custom">Eigene Minuten...</option>
-    </select>
-    <input type="number" step="1" min="1" id="rsi_supertrend_filter_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;">
-  </div>
-  <div data-mode="rsi_signal" data-requires="rsi_supertrend_filter_enabled"><label>SuperTrend-Multiplikator</label><input type="number" step="0.1" min="0.1" id="rsi_supertrend_filter_multiplier"></div>
-  <div data-mode="rsi_signal" data-requires="rsi_supertrend_filter_enabled"><label>SuperTrend ATR-Periode</label><input type="number" step="1" min="1" id="rsi_supertrend_filter_atr_period"></div>
 
-  <div data-mode="rsi_signal"><label>ADX-Trendfilter</label>
-    <select class="cfg" id="rsi_adx_filter_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="rsi_signal" data-requires="rsi_adx_filter_enabled"><label>ADX-Periode</label><input type="number" step="1" min="1" id="rsi_adx_filter_length"></div>
-  <div data-mode="rsi_signal" data-requires="rsi_adx_filter_enabled"><label>ADX-Schwelle</label><input type="number" step="1" min="1" id="rsi_adx_filter_threshold"></div>
-  <div data-mode="rsi_signal" data-requires="rsi_adx_filter_enabled"><label>Mit Richtung (+DI/-DI)</label>
-    <select class="cfg" id="rsi_adx_filter_directional">
-      <option value="true">An (Long nur bei +DI&gt;-DI, Short umgekehrt)</option>
-      <option value="false">Aus (nur Trendstärke, Richtung egal)</option>
-    </select>
-  </div>
 
-  <div data-mode="rsi_signal"><label>MACD-Trendfilter</label>
-    <select class="cfg" id="rsi_macd_filter_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="rsi_signal" data-requires="rsi_macd_filter_enabled"><label>MACD schnell</label><input type="number" step="1" min="1" id="rsi_macd_filter_fast"></div>
-  <div data-mode="rsi_signal" data-requires="rsi_macd_filter_enabled"><label>MACD langsam</label><input type="number" step="1" min="1" id="rsi_macd_filter_slow"></div>
-  <div data-mode="rsi_signal" data-requires="rsi_macd_filter_enabled"><label>MACD-Signal</label><input type="number" step="1" min="1" id="rsi_macd_filter_signal"></div>
 
-  <div data-mode="mvwap_mf_signal" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">
-    🌊 <b>Multi-VWAP Money-Flow Signal</b>: Long, sobald der Oszillator (gewichteter Daily/Weekly/Monthly-VWAP-Verbund + MFI/CMF) von fallend auf steigend dreht, Short umgekehrt. Ausstieg wie bei RSI - Wechsel-System, optionaler fester $-SL/$-TP, "SL auf Einstieg bei Gewinn". Darunter dieselben drei Filter aus dem Baukasten.
-  </div>
-  <div data-mode="mvwap_mf_signal"><label>Zeitrahmen</label>
-    <select class="cfg" id="mvwap_resolution">
-      <option value="5s">5 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option><option value="10s">10 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="15s">15 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="30s">30 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="45s">45 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="1m">1 Minute</option>
-      <option value="5m">5 Minuten</option>
-      <option value="15m">15 Minuten</option>
-      <option value="30m">30 Minuten</option>
-      <option value="1h">1 Stunde</option>
-      <option value="4h">4 Stunden</option>
-      <option value="custom">Eigene Minuten...</option>
-    </select>
-    <input type="number" step="1" min="1" id="mvwap_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;">
-  </div>
-  <div data-mode="mvwap_mf_signal"><label>Richtung</label>
-    <select class="cfg" id="mvwap_direction_mode">
-      <option value="both">Beide</option>
-      <option value="long_only">Nur Long</option>
-      <option value="short_only">Nur Short</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal"><label>Max. Nachkäufe pro Position (1 = kein Nachkauf)</label><input type="number" step="1" min="1" max="50" id="mvwap_max_entries"></div>
-  <div data-mode="mvwap_mf_signal"><label>Mindestabstand zum letzten Einstieg/Nachkauf ($, 0 = aus)</label>
-    <input type="number" step="0.01" min="0" id="mvwap_nachkauf_min_abstand_usd">
-    <div style="font-size:12px; color:var(--text-dim); margin-top:4px;">
-      Ein weiterer Nachkauf zaehlt nur, wenn sich der Kurs seit dem letzten Fill um mindestens
-      diesen $-Betrag bewegt hat (egal in welche Richtung) - verhindert viele Nachkaeufe dicht
-      hintereinander bei schnellen Kursbewegungen.
-    </div>
-  </div>
-  <div data-mode="mvwap_mf_signal" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:2px 0;">VWAP-Ebenen (Gewichte sollten zusammen ~1.0 ergeben)</div>
-  <div data-mode="mvwap_mf_signal"><label>Daily VWAP</label>
-    <select class="cfg" id="mvwap_use_daily"><option value="true">An</option><option value="false">Aus</option></select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_use_daily"><label>Gewicht Daily</label><input type="number" step="0.05" min="0" max="1" id="mvwap_w_daily"></div>
-  <div data-mode="mvwap_mf_signal"><label>Weekly VWAP</label>
-    <select class="cfg" id="mvwap_use_weekly"><option value="true">An</option><option value="false">Aus</option></select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_use_weekly"><label>Gewicht Weekly</label><input type="number" step="0.05" min="0" max="1" id="mvwap_w_weekly"></div>
-  <div data-mode="mvwap_mf_signal"><label>Monthly VWAP</label>
-    <select class="cfg" id="mvwap_use_monthly"><option value="true">An</option><option value="false">Aus</option></select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_use_monthly"><label>Gewicht Monthly</label><input type="number" step="0.05" min="0" max="1" id="mvwap_w_monthly"></div>
-  <div data-mode="mvwap_mf_signal"><label>Money-Flow-Typ</label>
-    <select class="cfg" id="mvwap_mf_source"><option value="MFI">MFI</option><option value="CMF">CMF</option></select>
-  </div>
-  <div data-mode="mvwap_mf_signal"><label>MFI-Länge</label><input type="number" step="1" min="2" id="mvwap_mf_length"></div>
-  <div data-mode="mvwap_mf_signal"><label>CMF-Länge</label><input type="number" step="1" min="2" id="mvwap_cmf_length"></div>
-  <div data-mode="mvwap_mf_signal"><label>Money-Flow-Gewicht</label><input type="number" step="0.05" min="0" max="1" id="mvwap_mf_weight"></div>
-  <div data-mode="mvwap_mf_signal"><label>EMA-Glättung Oszillator</label><input type="number" step="1" min="1" id="mvwap_smooth_len"></div>
-  <div data-mode="mvwap_mf_signal"><label>Signal nur außerhalb OB/OS-Zone</label>
-    <select class="cfg" id="mvwap_use_zone_filter"><option value="false">Aus</option><option value="true">An</option></select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_use_zone_filter"><label>Overbought-Level</label><input type="number" step="0.1" min="0" id="mvwap_ob_level"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_use_zone_filter"><label>Oversold-Level</label><input type="number" step="0.1" max="0" id="mvwap_os_level"></div>
 
-  <div data-mode="mvwap_mf_signal"><label>Stop-Loss (fester Dollar-Betrag)</label>
-    <select class="cfg" id="mvwap_sl_enabled">
-      <option value="true">An</option>
-      <option value="false">Aus (Ausstieg nur per Gegen-Signal)</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_sl_enabled"><label>SL-Betrag ($ Verlust der Position)</label><input type="number" step="0.1" min="0.1" id="mvwap_sl_manual_usd"></div>
-  <div data-mode="mvwap_mf_signal"><label>Take-Profit (fester Dollar-Betrag)</label>
-    <select class="cfg" id="mvwap_tp_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_tp_enabled"><label>TP-Betrag ($ Gewinn der Position)</label><input type="number" step="0.1" min="0.1" id="mvwap_tp_manual_usd"></div>
-  <div data-mode="mvwap_mf_signal"><label>SL auf Einstieg bei Gewinn (Break-Even)</label>
-    <select class="cfg" id="mvwap_be_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_be_enabled"><label>Gewinn-Schwelle ($ Gewinn der Position)</label><input type="number" step="0.1" min="0.1" id="mvwap_be_trigger_usd"></div>
-  <div data-mode="mvwap_mf_signal"><label>Cooldown nach SL (Sek.)</label><input type="number" step="1" id="mvwap_sl_cooldown_seconds"></div>
 
-  <div data-mode="mvwap_mf_signal"><label>SuperTrend-Trendfilter (höhere Zeiteinheit)</label>
-    <select class="cfg" id="mvwap_supertrend_filter_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_supertrend_filter_enabled"><label>Trendfilter-Zeiteinheit</label>
-    <select class="cfg" id="mvwap_supertrend_filter_resolution">
-      <option value="5s">5 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option><option value="10s">10 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="15s">15 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="30s">30 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="45s">45 Sekunden (aus echten Binance-1s-Kerzen zusammengesetzt)</option>
-      <option value="1m">1 Minute</option>
-      <option value="5m">5 Minuten</option>
-      <option value="15m">15 Minuten</option>
-      <option value="30m">30 Minuten</option>
-      <option value="1h">1 Stunde</option>
-      <option value="4h">4 Stunden</option>
-      <option value="custom">Eigene Minuten...</option>
-    </select>
-    <input type="number" step="1" min="1" id="mvwap_supertrend_filter_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;">
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_supertrend_filter_enabled"><label>SuperTrend-Multiplikator</label><input type="number" step="0.1" min="0.1" id="mvwap_supertrend_filter_multiplier"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_supertrend_filter_enabled"><label>SuperTrend ATR-Periode</label><input type="number" step="1" min="1" id="mvwap_supertrend_filter_atr_period"></div>
 
-  <div data-mode="mvwap_mf_signal"><label>ADX-Trendfilter</label>
-    <select class="cfg" id="mvwap_adx_filter_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_adx_filter_enabled"><label>ADX-Periode</label><input type="number" step="1" min="1" id="mvwap_adx_filter_length"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_adx_filter_enabled"><label>ADX-Schwelle</label><input type="number" step="1" min="1" id="mvwap_adx_filter_threshold"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_adx_filter_enabled">
-    <label>Modus</label>
-    <div style="font-size:12px; color:var(--text-dim); margin-bottom:4px;">
-      "Trend fordern" lässt nur handeln, wenn die Schwelle ÜBERSCHRITTEN wird (starker Trend nötig).
-      "Trend vermeiden" ist für ein Reversal-System wie MVWAP-MF meist die bessere Wahl: er PAUSIERT
-      Einstieg und Nachkauf, solange die Schwelle überschritten ist (starker Auf-/Abwärtstrend),
-      und lässt nur in ruhigeren/Seitwärts-Phasen handeln - verhindert genau das "in einen starken
-      Trend hinein nachkaufen und im Minus verkaufen".
-    </div>
-    <select class="cfg" id="mvwap_adx_filter_mode">
-      <option value="require_trend">Trend fordern (ADX &gt; Schwelle nötig)</option>
-      <option value="avoid_trend">Trend vermeiden (pausiert wenn ADX &gt; Schwelle)</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_adx_filter_enabled" id="mvwap_adx_filter_directional_wrap"><label>Mit Richtung (+DI/-DI)</label>
-    <select class="cfg" id="mvwap_adx_filter_directional">
-      <option value="true">An (Long nur bei +DI&gt;-DI, Short umgekehrt)</option>
-      <option value="false">Aus (nur Trendstärke, Richtung egal)</option>
-    </select>
-  </div>
 
-  <div data-mode="mvwap_mf_signal"><label>MACD-Trendfilter</label>
-    <select class="cfg" id="mvwap_macd_filter_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_macd_filter_enabled"><label>MACD schnell</label><input type="number" step="1" min="1" id="mvwap_macd_filter_fast"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_macd_filter_enabled"><label>MACD langsam</label><input type="number" step="1" min="1" id="mvwap_macd_filter_slow"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_macd_filter_enabled"><label>MACD-Signal</label><input type="number" step="1" min="1" id="mvwap_macd_filter_signal"></div>
 
-  <div data-mode="mvwap_mf_signal"><label>RSI-Überdehnungsfilter</label>
-    <select class="cfg" id="mvwap_rsi_filter_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An (Long erst wenn RSI unter OS, Short erst wenn RSI über OB)</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_rsi_filter_enabled"><label>RSI-Länge</label><input type="number" step="1" min="1" id="mvwap_rsi_filter_length"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_rsi_filter_enabled"><label>RSI Oversold (Long erst darunter)</label><input type="number" step="1" min="1" max="100" id="mvwap_rsi_filter_os_level"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_rsi_filter_enabled"><label>RSI Overbought (Short erst darüber)</label><input type="number" step="1" min="1" max="100" id="mvwap_rsi_filter_ob_level"></div>
 
-  <div data-mode="mvwap_mf_signal"><label>Cloud-Filter (VWAP-Bänder)</label>
-    <select class="cfg" id="mvwap_cloud_filter_enabled">
-      <option value="false">Aus</option>
-      <option value="true">An (Short erst nach Berührung oberes Band, Long erst nach unterem Band)</option>
-    </select>
-  </div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_cloud_filter_enabled"><label>Cloud VWAP-Länge</label><input type="number" step="1" min="1" id="mvwap_cloud_filter_length"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_cloud_filter_enabled"><label>Cloud Band-Multiplikator</label><input type="number" step="0.1" min="0.1" id="mvwap_cloud_filter_dev_mult"></div>
-  <div data-mode="mvwap_mf_signal" data-requires="mvwap_cloud_filter_enabled"><label>Scharfschaltung bei Docht-Berührung</label>
-    <select class="cfg" id="mvwap_cloud_filter_touch_arm">
-      <option value="false">Aus (Kerzenschluss über/unter Band nötig)</option>
-      <option value="true">An (High/Low reicht)</option>
-    </select>
-  </div>
 
   <div data-mode="scalp_vwap_obv_rsi" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">
     📉 <b>Scalp VWAP OBV RSI</b>: Mean-Reversion. Long, wenn eine Kerze im grünen Band (Dev2-Dev3-Zone) schließt ODER der Docht mind. die Hälfte des Bandes durchbricht UND der OBV-RSI unter dem unteren Schwellenwert liegt (Short spiegelbildlich im roten Band). Solange dasselbe Signal weiter gilt, legt der Bot bis zu "Max. Nachkäufe" weitere Stufen nach. TP1 (50%) am Mittelband zieht den SL auf Einstieg, TP2 (Rest) am Gegenband. SL ist ein fester %-Abstand vom Ø-Einstieg.
@@ -5984,7 +5627,7 @@ function getResolutionField(fieldId) {
   }
   return select.value;
 }
-document.querySelectorAll('#sa_resolution, #zl_resolution, #vc_resolution, #gq_resolution, #da_resolution, #es_resolution, #ht_resolution, #cp_resolution, #utb_resolution, #wtc_resolution, #pk_resolution, #pk_mtf_tf1, #pk_mtf_tf2, #pk_mtf_tf3, #utb_mtf_tf1, #utb_mtf_tf2, #utb_mtf_tf3, #fr_resolution, #cd_resolution, #fr_zscore_resolution, #cd_zscore_resolution, #rf_resolution, #rf_zscore_resolution, #utb_zscore_resolution, #fr_mtf_tf1, #fr_adx_resolution, #sr_resolution, #sr_adx_resolution, #sr_ema_resolution, #hvd_resolution, #hvd_adx_filter_resolution, #ab_resolution, #er_resolution, #mt_resolution, #pm_resolution, #wd_resolution, #mf_resolution, #ar_resolution, #pv_resolution, #lb_resolution, #we_resolution, #pa_resolution, #dv_resolution, #ab_trend_filter_resolution, #hvd_trend_filter_resolution, #rsi_resolution, #rsi_supertrend_filter_resolution, #mvwap_resolution, #mvwap_supertrend_filter_resolution, #scalp_timeframe, #scalp_supertrend_filter_resolution, #liq_timeframe, #wa_timeframe').forEach(sel => {
+document.querySelectorAll('#sa_resolution, #zl_resolution, #vc_resolution, #gq_resolution, #da_resolution, #es_resolution, #ht_resolution, #cp_resolution, #utb_resolution, #wtc_resolution, #pk_resolution, #pk_mtf_tf1, #pk_mtf_tf2, #pk_mtf_tf3, #utb_mtf_tf1, #utb_mtf_tf2, #utb_mtf_tf3, #fr_resolution, #cd_resolution, #fr_zscore_resolution, #cd_zscore_resolution, #rf_resolution, #rf_zscore_resolution, #utb_zscore_resolution, #fr_mtf_tf1, #fr_adx_resolution, #sr_resolution, #sr_adx_resolution, #sr_ema_resolution, #hvd_resolution, #hvd_adx_filter_resolution, #ab_resolution, #er_resolution, #mt_resolution, #pm_resolution, #wd_resolution, #mf_resolution, #ar_resolution, #pv_resolution, #lb_resolution, #we_resolution, #pa_resolution, #dv_resolution, #ab_trend_filter_resolution, #hvd_trend_filter_resolution, #scalp_timeframe, #scalp_supertrend_filter_resolution, #liq_timeframe, #wa_timeframe').forEach(sel => {
   sel.addEventListener('change', () => {
     const customInput = document.getElementById(sel.id + '_custom_minutes');
     customInput.style.display = sel.value === 'custom' ? '' : 'none';
@@ -7919,77 +7562,7 @@ async function refresh() {
     document.getElementById('rlm_be_after_tp1').value = String(data.config.rlm_be_after_tp1 !== false);
     document.getElementById('rlm_reverse').value = String(data.config.rlm_reverse !== false);
 
-    setResolutionField('rsi_resolution', data.config.rsi_resolution);
-    document.getElementById('rsi_length').value = data.config.rsi_length;
-    document.getElementById('rsi_oversold').value = data.config.rsi_oversold;
-    document.getElementById('rsi_overbought').value = data.config.rsi_overbought;
-    document.getElementById('rsi_direction_mode').value = data.config.rsi_direction_mode;
-    document.getElementById('rsi_sl_enabled').value = String(data.config.rsi_sl_enabled);
-    document.getElementById('rsi_sl_manual_usd').value = data.config.rsi_sl_manual_usd;
-    document.getElementById('rsi_be_enabled').value = String(data.config.rsi_be_enabled);
-    document.getElementById('rsi_be_trigger_usd').value = data.config.rsi_be_trigger_usd;
-    document.getElementById('rsi_tp_enabled').value = String(data.config.rsi_tp_enabled);
-    document.getElementById('rsi_tp_manual_usd').value = data.config.rsi_tp_manual_usd;
-    document.getElementById('rsi_sl_cooldown_seconds').value = data.config.rsi_sl_cooldown_seconds;
-    document.getElementById('rsi_supertrend_filter_enabled').value = String(data.config.rsi_supertrend_filter_enabled);
-    setResolutionField('rsi_supertrend_filter_resolution', data.config.rsi_supertrend_filter_resolution);
-    document.getElementById('rsi_supertrend_filter_multiplier').value = data.config.rsi_supertrend_filter_multiplier;
-    document.getElementById('rsi_supertrend_filter_atr_period').value = data.config.rsi_supertrend_filter_atr_period;
-    document.getElementById('rsi_adx_filter_enabled').value = String(data.config.rsi_adx_filter_enabled);
-    document.getElementById('rsi_adx_filter_length').value = data.config.rsi_adx_filter_length;
-    document.getElementById('rsi_adx_filter_threshold').value = data.config.rsi_adx_filter_threshold;
-    document.getElementById('rsi_adx_filter_directional').value = String(data.config.rsi_adx_filter_directional);
-    document.getElementById('rsi_macd_filter_enabled').value = String(data.config.rsi_macd_filter_enabled);
-    document.getElementById('rsi_macd_filter_fast').value = data.config.rsi_macd_filter_fast;
-    document.getElementById('rsi_macd_filter_slow').value = data.config.rsi_macd_filter_slow;
-    document.getElementById('rsi_macd_filter_signal').value = data.config.rsi_macd_filter_signal;
 
-    setResolutionField('mvwap_resolution', data.config.mvwap_resolution);
-    document.getElementById('mvwap_direction_mode').value = data.config.mvwap_direction_mode;
-    document.getElementById('mvwap_max_entries').value = data.config.mvwap_max_entries;
-    document.getElementById('mvwap_nachkauf_min_abstand_usd').value = data.config.mvwap_nachkauf_min_abstand_usd;
-    document.getElementById('mvwap_use_daily').value = String(data.config.mvwap_use_daily);
-    document.getElementById('mvwap_w_daily').value = data.config.mvwap_w_daily;
-    document.getElementById('mvwap_use_weekly').value = String(data.config.mvwap_use_weekly);
-    document.getElementById('mvwap_w_weekly').value = data.config.mvwap_w_weekly;
-    document.getElementById('mvwap_use_monthly').value = String(data.config.mvwap_use_monthly);
-    document.getElementById('mvwap_w_monthly').value = data.config.mvwap_w_monthly;
-    document.getElementById('mvwap_mf_source').value = data.config.mvwap_mf_source;
-    document.getElementById('mvwap_mf_length').value = data.config.mvwap_mf_length;
-    document.getElementById('mvwap_cmf_length').value = data.config.mvwap_cmf_length;
-    document.getElementById('mvwap_mf_weight').value = data.config.mvwap_mf_weight;
-    document.getElementById('mvwap_smooth_len').value = data.config.mvwap_smooth_len;
-    document.getElementById('mvwap_use_zone_filter').value = String(data.config.mvwap_use_zone_filter);
-    document.getElementById('mvwap_ob_level').value = data.config.mvwap_ob_level;
-    document.getElementById('mvwap_os_level').value = data.config.mvwap_os_level;
-    document.getElementById('mvwap_sl_enabled').value = String(data.config.mvwap_sl_enabled);
-    document.getElementById('mvwap_sl_manual_usd').value = data.config.mvwap_sl_manual_usd;
-    document.getElementById('mvwap_tp_enabled').value = String(data.config.mvwap_tp_enabled);
-    document.getElementById('mvwap_tp_manual_usd').value = data.config.mvwap_tp_manual_usd;
-    document.getElementById('mvwap_be_enabled').value = String(data.config.mvwap_be_enabled);
-    document.getElementById('mvwap_be_trigger_usd').value = data.config.mvwap_be_trigger_usd;
-    document.getElementById('mvwap_sl_cooldown_seconds').value = data.config.mvwap_sl_cooldown_seconds;
-    document.getElementById('mvwap_supertrend_filter_enabled').value = String(data.config.mvwap_supertrend_filter_enabled);
-    setResolutionField('mvwap_supertrend_filter_resolution', data.config.mvwap_supertrend_filter_resolution);
-    document.getElementById('mvwap_supertrend_filter_multiplier').value = data.config.mvwap_supertrend_filter_multiplier;
-    document.getElementById('mvwap_supertrend_filter_atr_period').value = data.config.mvwap_supertrend_filter_atr_period;
-    document.getElementById('mvwap_adx_filter_enabled').value = String(data.config.mvwap_adx_filter_enabled);
-    document.getElementById('mvwap_adx_filter_length').value = data.config.mvwap_adx_filter_length;
-    document.getElementById('mvwap_adx_filter_threshold').value = data.config.mvwap_adx_filter_threshold;
-    document.getElementById('mvwap_adx_filter_directional').value = String(data.config.mvwap_adx_filter_directional);
-    document.getElementById('mvwap_adx_filter_mode').value = data.config.mvwap_adx_filter_mode || 'require_trend';
-    document.getElementById('mvwap_macd_filter_enabled').value = String(data.config.mvwap_macd_filter_enabled);
-    document.getElementById('mvwap_macd_filter_fast').value = data.config.mvwap_macd_filter_fast;
-    document.getElementById('mvwap_macd_filter_slow').value = data.config.mvwap_macd_filter_slow;
-    document.getElementById('mvwap_macd_filter_signal').value = data.config.mvwap_macd_filter_signal;
-    document.getElementById('mvwap_rsi_filter_enabled').value = String(data.config.mvwap_rsi_filter_enabled);
-    document.getElementById('mvwap_rsi_filter_length').value = data.config.mvwap_rsi_filter_length;
-    document.getElementById('mvwap_rsi_filter_os_level').value = data.config.mvwap_rsi_filter_os_level;
-    document.getElementById('mvwap_rsi_filter_ob_level').value = data.config.mvwap_rsi_filter_ob_level;
-    document.getElementById('mvwap_cloud_filter_enabled').value = String(data.config.mvwap_cloud_filter_enabled);
-    document.getElementById('mvwap_cloud_filter_length').value = data.config.mvwap_cloud_filter_length;
-    document.getElementById('mvwap_cloud_filter_dev_mult').value = data.config.mvwap_cloud_filter_dev_mult;
-    document.getElementById('mvwap_cloud_filter_touch_arm').value = String(data.config.mvwap_cloud_filter_touch_arm);
     setResolutionField('scalp_timeframe', data.config.scalp_timeframe);
     document.getElementById('scalp_vwap_length').value = data.config.scalp_vwap_length;
     document.getElementById('scalp_rsi_length').value = data.config.scalp_rsi_length;
@@ -8626,77 +8199,7 @@ function buildConfigPayload() {
     rlm_sl_mode: document.getElementById('rlm_sl_mode').value,
     rlm_be_after_tp1: document.getElementById('rlm_be_after_tp1').value === 'true',
     rlm_reverse: document.getElementById('rlm_reverse').value === 'true',
-    rsi_resolution: getResolutionField('rsi_resolution'),
-    rsi_length: parseInt(document.getElementById('rsi_length').value),
-    rsi_oversold: parseFloat(document.getElementById('rsi_oversold').value),
-    rsi_overbought: parseFloat(document.getElementById('rsi_overbought').value),
-    rsi_direction_mode: document.getElementById('rsi_direction_mode').value,
-    rsi_sl_enabled: document.getElementById('rsi_sl_enabled').value === 'true',
-    rsi_sl_manual_usd: parseFloat(document.getElementById('rsi_sl_manual_usd').value),
-    rsi_be_enabled: document.getElementById('rsi_be_enabled').value === 'true',
-    rsi_be_trigger_usd: parseFloat(document.getElementById('rsi_be_trigger_usd').value),
-    rsi_tp_enabled: document.getElementById('rsi_tp_enabled').value === 'true',
-    rsi_tp_manual_usd: parseFloat(document.getElementById('rsi_tp_manual_usd').value),
-    rsi_sl_cooldown_seconds: parseFloat(document.getElementById('rsi_sl_cooldown_seconds').value),
-    rsi_supertrend_filter_enabled: document.getElementById('rsi_supertrend_filter_enabled').value === 'true',
-    rsi_supertrend_filter_resolution: getResolutionField('rsi_supertrend_filter_resolution'),
-    rsi_supertrend_filter_multiplier: parseFloat(document.getElementById('rsi_supertrend_filter_multiplier').value),
-    rsi_supertrend_filter_atr_period: parseInt(document.getElementById('rsi_supertrend_filter_atr_period').value),
-    rsi_adx_filter_enabled: document.getElementById('rsi_adx_filter_enabled').value === 'true',
-    rsi_adx_filter_length: parseInt(document.getElementById('rsi_adx_filter_length').value),
-    rsi_adx_filter_threshold: parseFloat(document.getElementById('rsi_adx_filter_threshold').value),
-    rsi_adx_filter_directional: document.getElementById('rsi_adx_filter_directional').value === 'true',
-    rsi_macd_filter_enabled: document.getElementById('rsi_macd_filter_enabled').value === 'true',
-    rsi_macd_filter_fast: parseInt(document.getElementById('rsi_macd_filter_fast').value),
-    rsi_macd_filter_slow: parseInt(document.getElementById('rsi_macd_filter_slow').value),
-    rsi_macd_filter_signal: parseInt(document.getElementById('rsi_macd_filter_signal').value),
 
-    mvwap_resolution: getResolutionField('mvwap_resolution'),
-    mvwap_direction_mode: document.getElementById('mvwap_direction_mode').value,
-    mvwap_max_entries: parseInt(document.getElementById('mvwap_max_entries').value),
-    mvwap_nachkauf_min_abstand_usd: parseFloat(document.getElementById('mvwap_nachkauf_min_abstand_usd').value),
-    mvwap_use_daily: document.getElementById('mvwap_use_daily').value === 'true',
-    mvwap_w_daily: parseFloat(document.getElementById('mvwap_w_daily').value),
-    mvwap_use_weekly: document.getElementById('mvwap_use_weekly').value === 'true',
-    mvwap_w_weekly: parseFloat(document.getElementById('mvwap_w_weekly').value),
-    mvwap_use_monthly: document.getElementById('mvwap_use_monthly').value === 'true',
-    mvwap_w_monthly: parseFloat(document.getElementById('mvwap_w_monthly').value),
-    mvwap_mf_source: document.getElementById('mvwap_mf_source').value,
-    mvwap_mf_length: parseInt(document.getElementById('mvwap_mf_length').value),
-    mvwap_cmf_length: parseInt(document.getElementById('mvwap_cmf_length').value),
-    mvwap_mf_weight: parseFloat(document.getElementById('mvwap_mf_weight').value),
-    mvwap_smooth_len: parseInt(document.getElementById('mvwap_smooth_len').value),
-    mvwap_use_zone_filter: document.getElementById('mvwap_use_zone_filter').value === 'true',
-    mvwap_ob_level: parseFloat(document.getElementById('mvwap_ob_level').value),
-    mvwap_os_level: parseFloat(document.getElementById('mvwap_os_level').value),
-    mvwap_sl_enabled: document.getElementById('mvwap_sl_enabled').value === 'true',
-    mvwap_sl_manual_usd: parseFloat(document.getElementById('mvwap_sl_manual_usd').value),
-    mvwap_tp_enabled: document.getElementById('mvwap_tp_enabled').value === 'true',
-    mvwap_tp_manual_usd: parseFloat(document.getElementById('mvwap_tp_manual_usd').value),
-    mvwap_be_enabled: document.getElementById('mvwap_be_enabled').value === 'true',
-    mvwap_be_trigger_usd: parseFloat(document.getElementById('mvwap_be_trigger_usd').value),
-    mvwap_sl_cooldown_seconds: parseFloat(document.getElementById('mvwap_sl_cooldown_seconds').value),
-    mvwap_supertrend_filter_enabled: document.getElementById('mvwap_supertrend_filter_enabled').value === 'true',
-    mvwap_supertrend_filter_resolution: getResolutionField('mvwap_supertrend_filter_resolution'),
-    mvwap_supertrend_filter_multiplier: parseFloat(document.getElementById('mvwap_supertrend_filter_multiplier').value),
-    mvwap_supertrend_filter_atr_period: parseInt(document.getElementById('mvwap_supertrend_filter_atr_period').value),
-    mvwap_adx_filter_enabled: document.getElementById('mvwap_adx_filter_enabled').value === 'true',
-    mvwap_adx_filter_length: parseInt(document.getElementById('mvwap_adx_filter_length').value),
-    mvwap_adx_filter_threshold: parseFloat(document.getElementById('mvwap_adx_filter_threshold').value),
-    mvwap_adx_filter_directional: document.getElementById('mvwap_adx_filter_directional').value === 'true',
-    mvwap_adx_filter_mode: document.getElementById('mvwap_adx_filter_mode').value,
-    mvwap_macd_filter_enabled: document.getElementById('mvwap_macd_filter_enabled').value === 'true',
-    mvwap_macd_filter_fast: parseInt(document.getElementById('mvwap_macd_filter_fast').value),
-    mvwap_macd_filter_slow: parseInt(document.getElementById('mvwap_macd_filter_slow').value),
-    mvwap_macd_filter_signal: parseInt(document.getElementById('mvwap_macd_filter_signal').value),
-    mvwap_rsi_filter_enabled: document.getElementById('mvwap_rsi_filter_enabled').value === 'true',
-    mvwap_rsi_filter_length: parseInt(document.getElementById('mvwap_rsi_filter_length').value),
-    mvwap_rsi_filter_os_level: parseFloat(document.getElementById('mvwap_rsi_filter_os_level').value),
-    mvwap_rsi_filter_ob_level: parseFloat(document.getElementById('mvwap_rsi_filter_ob_level').value),
-    mvwap_cloud_filter_enabled: document.getElementById('mvwap_cloud_filter_enabled').value === 'true',
-    mvwap_cloud_filter_length: parseInt(document.getElementById('mvwap_cloud_filter_length').value),
-    mvwap_cloud_filter_dev_mult: parseFloat(document.getElementById('mvwap_cloud_filter_dev_mult').value),
-    mvwap_cloud_filter_touch_arm: document.getElementById('mvwap_cloud_filter_touch_arm').value === 'true',
     scalp_timeframe: getResolutionField('scalp_timeframe'),
     scalp_vwap_length: parseInt(document.getElementById('scalp_vwap_length').value),
     scalp_rsi_length: parseInt(document.getElementById('scalp_rsi_length').value),
@@ -9040,8 +8543,6 @@ async def handle_status(request):
         "ab_tp1_done": st.get("ab_tp1_done"), "ab_tp2_done": st.get("ab_tp2_done"),
         "ab_be_done": st.get("ab_be_done"),
         "ab_atr_last": st.get("ab_atr_last"),
-        "rsi_sl_price": st.get("rsi_sl_price"), "rsi_tp_price": st.get("rsi_tp_price"), "rsi_be_done": st.get("rsi_be_done"), "rsi_last": st.get("rsi_last"),
-        "mvwap_sl_price": st.get("mvwap_sl_price"), "mvwap_tp_price": st.get("mvwap_tp_price"), "mvwap_be_done": st.get("mvwap_be_done"), "mvwap_osc_last": st.get("mvwap_osc_last"),
         "scalp_sl_price": st.get("scalp_sl_price"), "scalp_tp1_done": st.get("scalp_tp1_done"),
         "scalp_mean_price": st.get("scalp_mean_price"), "scalp_upper_band": st.get("scalp_upper_band"),
         "scalp_lower_band": st.get("scalp_lower_band"), "scalp_obv_rsi": st.get("scalp_obv_rsi"),
@@ -9103,21 +8604,6 @@ async def handle_config_update(request):
                 "mt_resolution", "mt_use_b1", "mt_block1", "mt_use_b2", "mt_block2", "mt_use_b3", "mt_block3", "mt_n1", "mt_n2", "mt_sig", "mt_scale", "mt_src", "mt_spread_full", "mt_signal_mode", "mt_confirm_bars", "mt_red_below", "mt_green_above", "mt_buy_level", "mt_sell_level", "mt_lookback", "mt_use_limit_filter", "mt_long_limit", "mt_short_limit", "mt_use_accel", "mt_accel", "mt_force_change", "mt_direction_mode", "mt_exit_mode", "mt_sl_usd", "mt_tp_usd", "mt_tp1_close_pct", "mt_tp2_close_pct", "mt_sl_to_breakeven_on_tp1", "mt_sl_to_tp1_on_tp2", "mt_sl_cooldown_seconds",
                 "ab_trend_filter_enabled", "ab_trend_filter_resolution", "ab_trend_filter_atr_period", "ab_trend_filter_multiplier",
                 "ab_aso_filter_enabled", "ab_aso_filter_length", "ab_aso_filter_mode", "ab_aso_filter_confirm_bars",
-                "rsi_resolution", "rsi_length", "rsi_oversold", "rsi_overbought", "rsi_direction_mode",
-                "rsi_sl_enabled", "rsi_sl_manual_usd", "rsi_be_enabled", "rsi_be_trigger_usd", "rsi_tp_enabled", "rsi_tp_manual_usd", "rsi_sl_cooldown_seconds",
-                "rsi_supertrend_filter_enabled", "rsi_supertrend_filter_resolution", "rsi_supertrend_filter_multiplier", "rsi_supertrend_filter_atr_period",
-                "rsi_adx_filter_enabled", "rsi_adx_filter_length", "rsi_adx_filter_threshold", "rsi_adx_filter_directional",
-                "rsi_macd_filter_enabled", "rsi_macd_filter_fast", "rsi_macd_filter_slow", "rsi_macd_filter_signal",
-                "mvwap_resolution", "mvwap_direction_mode", "mvwap_max_entries", "mvwap_nachkauf_min_abstand_usd", "mvwap_use_daily", "mvwap_w_daily", "mvwap_use_weekly", "mvwap_w_weekly",
-                "mvwap_use_monthly", "mvwap_w_monthly", "mvwap_mf_source", "mvwap_mf_length", "mvwap_cmf_length", "mvwap_mf_weight",
-                "mvwap_smooth_len", "mvwap_use_zone_filter", "mvwap_ob_level", "mvwap_os_level",
-                "mvwap_sl_enabled", "mvwap_sl_manual_usd", "mvwap_tp_enabled", "mvwap_tp_manual_usd",
-                "mvwap_be_enabled", "mvwap_be_trigger_usd", "mvwap_sl_cooldown_seconds",
-                "mvwap_supertrend_filter_enabled", "mvwap_supertrend_filter_resolution", "mvwap_supertrend_filter_multiplier", "mvwap_supertrend_filter_atr_period",
-                "mvwap_adx_filter_enabled", "mvwap_adx_filter_length", "mvwap_adx_filter_threshold", "mvwap_adx_filter_directional", "mvwap_adx_filter_mode",
-                "mvwap_macd_filter_enabled", "mvwap_macd_filter_fast", "mvwap_macd_filter_slow", "mvwap_macd_filter_signal",
-                "mvwap_rsi_filter_enabled", "mvwap_rsi_filter_length", "mvwap_rsi_filter_os_level", "mvwap_rsi_filter_ob_level",
-                "mvwap_cloud_filter_enabled", "mvwap_cloud_filter_length", "mvwap_cloud_filter_dev_mult", "mvwap_cloud_filter_touch_arm",
                 "scalp_timeframe", "scalp_vwap_length", "scalp_rsi_length", "scalp_rsi_upper", "scalp_rsi_lower",
                 "scalp_docht_threshold", "scalp_sl_mode", "scalp_sl_pct", "scalp_sl_usd", "scalp_max_nachkauf", "scalp_nachkauf_min_abstand_usd", "scalp_nachkauf_min_candles", "scalp_nachkauf_require_reversal", "scalp_tp1_require_profit", "scalp_tp1_full_close", "scalp_halfway_sl_enabled",
                 "scalp_supertrend_filter_enabled", "scalp_supertrend_filter_resolution", "scalp_supertrend_filter_multiplier", "scalp_supertrend_filter_atr_period",
