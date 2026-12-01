@@ -17,7 +17,7 @@ from collections import deque, OrderedDict
 from bot_core import (
     debug_log, WS_URL, SYMBOLS, MARKET_INDICES, MARKET_INDEX_TO_SYMBOL,
     BOTS, execute_entry, execute_exit, execute_reverse, execute_partial_exit, compute_step_abs, compute_step_abs_g2, GLOBAL_SETTINGS,
-    get_redis, REDIS_TIMEOUT_SECONDS,
+    get_redis, REDIS_TIMEOUT_SECONDS, BASE_URL,
 )
 import binance_ws  # WebSocket-Kerzen-Cache - reduziert REST-Traffic gegen Binance drastisch,
 # siehe fetch_candles_binance()/fetch_candles_binance_vol() weiter unten
@@ -377,7 +377,7 @@ def resolve_synthetic_resolution(resolution):
     return None
 
 
-async def fetch_historical_candles_binance(symbol, resolution, days, max_candles, market_type="spot"):
+async def _binance_hist_only(symbol, resolution, days, max_candles, market_type="spot"):
     """Holt bis zu 'days' Tage Kerzenhistorie von Binance fuer Backtests, in 1000er-
     Batches paginiert (endTime schrittweise nach hinten). '2m'/'30s' werden - wie live -
     aus 1m- bzw. 1s-Kerzen synthetisch zusammengesetzt (siehe SYNTHETIC_RESOLUTIONS).
@@ -494,7 +494,7 @@ async def fetch_historical_candles_binance(symbol, resolution, days, max_candles
     return (timestamps, opens, highs, lows, closes), None
 
 
-async def fetch_historical_candles_binance_vol(symbol, resolution, days, max_candles, market_type="spot"):
+async def _binance_hist_vol_only(symbol, resolution, days, max_candles, market_type="spot"):
     """Wie fetch_historical_candles_binance, liefert zusaetzlich das Handelsvolumen - fuer MO7
     (braucht MFI) und VWAP-Deviation (SuperTrend+RSI). Unterstuetzt wie die normale Variante
     auch synthetische Aufloesungen (2m, eigene Minuten, 5s/10s/15s/30s/45s - siehe
@@ -701,6 +701,108 @@ async def fetch_candles_binance_vol(symbol, resolution, count_back=150):
                 lows[-count_back:], closes[-count_back:], volumes[-count_back:])
 
     return timestamps, opens, highs, lows, closes, volumes
+
+
+# ---------------------------------------------------------------------------
+# Lighter-Kerzenhistorie als Ersatzquelle fuer Backtests (Coins ohne Binance-Paar wie HYPE,
+# sowie LIT, falls Binance dafuer nichts liefert). GET /api/v1/candles, max. 500 Kerzen pro Aufruf.
+# ---------------------------------------------------------------------------
+_LIGHTER_NATIVE_RES = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000}
+LIGHTER_HIST_FALLBACK_SYMBOLS = {"LIT"}   # haben ein Binance-Paar, fallen aber bei Fehlern/leeren Daten auf Lighter zurueck
+
+
+async def _fetch_historical_candles_lighter(symbol, resolution, days, max_candles, with_volume=False):
+    """-> ((ts, o, h, l, c[, v]), None) oder (None, Fehlertext). Nicht-native Minuten-Zeitrahmen (2m, 3m, 8m ...) werden aus 1m
+    zusammengesetzt; Sekunden-Zeitrahmen gibt es bei Lighter nicht."""
+    mid = MARKET_INDICES.get(symbol)
+    if mid is None:
+        return None, "Coin nicht auf Binance verfügbar und keine Lighter-Market-ID bekannt"
+    if resolution in SUB_MINUTE_RESOLUTIONS or resolution == "1s":
+        return None, f"Sekunden-Zeitrahmen ({resolution}) sind im Backtest für {symbol} nicht möglich - es gibt keine Sekunden-Historie (weder Binance noch Lighter)."
+    factor = 1
+    base_res = resolution
+    if resolution not in _LIGHTER_NATIVE_RES:
+        m = re.match(r"^(\d+)m$", resolution or "")
+        if not m or int(m.group(1)) < 2:
+            return None, f"Zeitrahmen '{resolution}' für {symbol} nicht unterstützt (Lighter: 1m, 5m, 15m, 30m, 1h, 4h oder beliebige Minuten)."
+        base_res, factor = "1m", int(m.group(1))
+    step = _LIGHTER_NATIVE_RES[base_res]
+    end_ms = int(time.time() * 1000)
+    start_ms = end_ms - int(days * 86_400_000)
+    hard_cap = max_candles * factor + 2000
+    rows = {}
+    cursor = end_ms
+    calls = 0
+    try:
+        async with aiohttp.ClientSession() as session:
+            while cursor > start_ms and len(rows) < hard_cap:
+                win_start = max(start_ms, cursor - 499 * step)
+                url = (f"{BASE_URL}/api/v1/candles?market_id={mid}&resolution={base_res}"
+                       f"&start_timestamp={int(win_start)}&end_timestamp={int(cursor)}&count_back=0")
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                    if resp.status != 200:
+                        return None, f"Lighter-Kerzenabruf für {symbol} fehlgeschlagen (HTTP {resp.status}) nach {calls} Anfragen."
+                    data = await resp.json()
+                calls += 1
+                batch = data.get("c") or []
+                for k in batch:
+                    t = int(k["t"])
+                    if t < 10_000_000_000:   # Sekunden -> Millisekunden
+                        t *= 1000
+                    rows[t] = (float(k["o"]), float(k["h"]), float(k["l"]), float(k["c"]), float(k.get("v") or 0.0))
+                cursor = win_start - 1
+                if win_start <= start_ms:
+                    break
+                await asyncio.sleep(0.15)
+    except Exception as e:
+        return None, f"Lighter-Kerzenabruf für {symbol} fehlgeschlagen nach {calls} Anfragen: {e}"
+    if not rows:
+        return None, f"Lighter lieferte keine Kerzen für {symbol}."
+    ks = sorted(t for t in rows if t >= start_ms)
+    ts = ks
+    o = [rows[t][0] for t in ks]
+    h = [rows[t][1] for t in ks]
+    l = [rows[t][2] for t in ks]
+    c = [rows[t][3] for t in ks]
+    v = [rows[t][4] for t in ks]
+    if factor > 1:
+        if with_volume:
+            ts, o, h, l, c, v = resample_candles_with_volume((ts, o, h, l, c, v), factor)
+        else:
+            ts, o, h, l, c = resample_candles((ts, o, h, l, c), factor)
+    if len(c) > max_candles:
+        ts, o, h, l, c = ts[-max_candles:], o[-max_candles:], h[-max_candles:], l[-max_candles:], c[-max_candles:]
+        v = v[-max_candles:] if with_volume else v
+    if len(c) < 10:
+        return None, f"Lighter lieferte zu wenig Kerzen für {symbol} ({len(c)})."
+    return ((ts, o, h, l, c, v) if with_volume else (ts, o, h, l, c)), None
+
+
+async def fetch_historical_candles_binance(symbol, resolution, days, max_candles, market_type="spot"):
+    """Binance-Historie; ohne Binance-Paar (HYPE ...) bzw. bei LIT ohne Daten: Lighter-Historie als Ersatz."""
+    if not BINANCE_SYMBOL_MAP.get(symbol):
+        return await _fetch_historical_candles_lighter(symbol, resolution, days, max_candles)
+    candles, err = await _binance_hist_only(symbol, resolution, days, max_candles, market_type=market_type)
+    if candles is None and symbol in LIGHTER_HIST_FALLBACK_SYMBOLS and not (err and "Bann" in err):
+        c2, e2 = await _fetch_historical_candles_lighter(symbol, resolution, days, max_candles)
+        if c2 is not None:
+            return c2, None
+        return None, f"{err} | Lighter-Ersatz: {e2}"
+    return candles, err
+
+
+async def fetch_historical_candles_binance_vol(symbol, resolution, days, max_candles, market_type="spot"):
+    """Wie fetch_historical_candles_binance, mit Volumen (6er-Tupel)."""
+    if not BINANCE_SYMBOL_MAP.get(symbol):
+        return await _fetch_historical_candles_lighter(symbol, resolution, days, max_candles, with_volume=True)
+    candles, err = await _binance_hist_vol_only(symbol, resolution, days, max_candles, market_type=market_type)
+    if candles is None and symbol in LIGHTER_HIST_FALLBACK_SYMBOLS and not (err and "Bann" in err):
+        c2, e2 = await _fetch_historical_candles_lighter(symbol, resolution, days, max_candles, with_volume=True)
+        if c2 is not None:
+            return c2, None
+        return None, f"{err} | Lighter-Ersatz: {e2}"
+    return candles, err
+
 
 
 def resample_candles(data, factor):
