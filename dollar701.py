@@ -54,6 +54,7 @@ def _dv_params(cfg):
         "sl_usd": max(0.0, float(cfg.get("dv_sl_usd", 5.0))), "tp_usd": max(0.0, float(cfg.get("dv_tp_usd", 5.0))),
         "trail_usd": max(0.0, float(cfg.get("dv_trail_usd", 0.0) or 0.0)),
         "reverse": cfg.get("dv_exit_mode", "sltp") == "reverse",
+        "invert": bool(cfg.get("dv_invert", False)),
     }
 
 
@@ -99,6 +100,11 @@ def dv_supertrend(h, l, c, sens, atr=None):
                 sell[i] = True
         up_prev, dn_prev = up, dn
     return trend, buy, sell
+
+
+def _dv_flip(buy, sell, p):
+    """Signale umdrehen (dv_invert): aus BUY wird SELL und umgekehrt - Short-Signal -> Long, Long-Signal -> Short."""
+    return (sell, buy) if p.get("invert") else (buy, sell)
 
 
 def _dv_levels(direction, entry, size, p):
@@ -250,11 +256,12 @@ async def dv_poll_loop(symbol):
 
                 if closed_ts and len(closed_c) > min_needed and (last_processed_ts is None or closed_ts[-1] > last_processed_ts):
                     trend_arr, buy, sell = await asyncio.to_thread(dv_supertrend, closed_h, closed_l, closed_c, p["sens"])
+                    buy, sell = _dv_flip(buy, sell, p)
                     st["dv_trend"] = trend_arr[-1]
                     if due_heartbeat:
                         last_heartbeat = now
                         debug_log(f"💓 [{symbol}] Dollar701 aktiv: Trend={'grün' if trend_arr[-1] == 1 else 'rot'}, "
-                                  f"Sensitivity={p['sens']}, SL=${p['sl_usd']} TP=${p['tp_usd']}, Preis={closed_c[-1]}")
+                                  f"Sensitivity={p['sens']}{', UMGEDREHT' if p['invert'] else ''}, SL=${p['sl_usd']} TP=${p['tp_usd']}, Preis={closed_c[-1]}")
                     if last_processed_ts is None:
                         new_indices = [len(closed_ts) - 1]
                     else:
@@ -341,6 +348,7 @@ async def run_dv_backtest(symbol, cfg, days, exclude_top_n=1):
         return {"error": f"Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten (mind. ~{min_needed} nötig)."}
     base_ts = candles[0]
     trend_arr, buy, sell = await asyncio.to_thread(dv_supertrend, candles[2], candles[3], candles[4], p["sens"])
+    buy, sell = _dv_flip(buy, sell, p)
     trades = _dv_simulate(candles, cfg, buy, sell, _dv_warmup(p), p)
     stats = summarize_backtest_trades(trades, exclude_top_n)
     actual_days = (base_ts[-1] - base_ts[0]) / 86_400_000
@@ -362,6 +370,7 @@ def dv_chart_payload(ts, o, h, l, c, cfg, max_bars=1000):
     if len(ts) < 3:
         return None
     trend_arr, buy, sell = dv_supertrend(h, l, c, p["sens"])
+    buy, sell = _dv_flip(buy, sell, p)
     n = len(c)
     off = max(0, n - max_bars)
     candles, markers = [], []
@@ -395,7 +404,8 @@ def _dv_mc_compute(candles, base_cfg, combos, warmup_extra, exclude_top_n, deadl
         if sens not in st_cache:
             st_cache[sens] = dv_supertrend(h, l, c, sens, atr_cache[per])
         _, buy, sell = st_cache[sens]
-        p = {"sens": sens, "periods": per, "sl_usd": sl, "tp_usd": tp, "trail_usd": max(0.0, float(base_cfg.get("dv_trail_usd", 0) or 0)), "reverse": base_cfg.get("dv_exit_mode", "sltp") == "reverse"}
+        p = {"sens": sens, "periods": per, "sl_usd": sl, "tp_usd": tp, "trail_usd": max(0.0, float(base_cfg.get("dv_trail_usd", 0) or 0)), "reverse": base_cfg.get("dv_exit_mode", "sltp") == "reverse", "invert": bool(base_cfg.get("dv_invert", False))}
+        buy, sell = _dv_flip(buy, sell, p)
         trades = _dv_simulate(candles, base_cfg, buy, sell, per + 10, p)
         st = summarize_backtest_trades(trades, exclude_top_n)
         out.append({"dv_sens": sens, "dv_sl_usd": sl, "dv_tp_usd": tp, "trades": st["trades"], "win_rate_pct": st["win_rate_pct"],
