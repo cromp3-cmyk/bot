@@ -58,6 +58,7 @@ def _gb_params(cfg):
     return {
         "ema": max(1, min(500, int(_fl(cfg, "gb_ema_len", 9)))),
         "only_flip": bool(cfg.get("gb_only_flip", True)),
+        "instant": bool(cfg.get("gb_instant", True)),
         "fine": max(-2, min(2, int(_fl(cfg, "gb_fine_shift", 0)))),
         "width": max(0.1, min(5.0, _fl(cfg, "gb_width", 1.0))),
         "exit_mode": em if em in EXIT_MODES else "flip",
@@ -92,8 +93,24 @@ def _unit(price, fine):
     return math.pow(10, math.floor(math.log10(price)) + fine) / 10.0
 
 
+def _cross(prev, e, p):
+    """Kreuzt die EMA (prev -> e) die obere Linie eines Blocks nach oben (up) bzw. die untere Linie nach unten (down)?"""
+    unit = _unit(prev, p["fine"])
+    half = 0.02 * unit * p["width"]
+    up = down = False
+    for off in (0.2, 0.8):
+        top = (math.ceil((e - half) / unit - off) - 1 + off) * unit + half
+        if prev <= top and e > top:
+            up = True
+        bottom = (math.floor((e + half) / unit - off) + 1 + off) * unit - half
+        if prev >= bottom and e < bottom:
+            down = True
+    return up, down
+
+
 def gb_signals(c, p):
-    """-> (buy[], sell[], ema[]). BUY: EMA kreuzt die obere Blocklinie nach oben; SELL: untere Blocklinie nach unten."""
+    """-> (buy[], sell[], ema[]). BUY: EMA kreuzt die obere Blocklinie nach oben; SELL: untere Blocklinie nach unten.
+    Auswertung mit dem SCHLUSSKURS jeder Kerze (so auch live, wenn die letzte Kerze der aktuelle Preis ist -> Sofort-Signal)."""
     n = len(c)
     ema = _ema(c, p["ema"])
     warm = _gb_warm(p)
@@ -104,16 +121,7 @@ def gb_signals(c, p):
         prev = ema[i - 1] if i > 0 else e
         if i < warm or prev <= 0 or e <= 0:
             continue
-        unit = _unit(prev, p["fine"])
-        half = 0.02 * unit * p["width"]
-        up = down = False
-        for off in (0.2, 0.8):
-            top = (math.ceil((e - half) / unit - off) - 1 + off) * unit + half
-            if prev <= top and e > top:
-                up = True
-            bottom = (math.floor((e + half) / unit - off) + 1 + off) * unit - half
-            if prev >= bottom and e < bottom:
-                down = True
+        up, down = _cross(prev, e, p)
         b = up and (not p["only_flip"] or direction != 1)
         s = down and (not p["only_flip"] or direction != -1)
         if b and s:
@@ -123,6 +131,47 @@ def gb_signals(c, p):
         elif s:
             sell[i], direction = True, -1
     return buy, sell, ema
+
+
+def gb_signals_instant(h, l, c, p):
+    """Backtest-Naeherung fuer "sofort ausloesen": Innerhalb der Kerze wird die EMA mit dem Hoch bzw. Tief gerechnet; kreuzt sie dabei
+    eine Blocklinie, gilt das Signal sofort - zum Kurs, bei dem die EMA genau die Linie erreicht (begrenzt auf Tief..Hoch der Kerze).
+    -> (buy[], sell[], px[]). Kann eine Kerze beides, entscheidet der Schlusskurs (Normalfall: nur eines)."""
+    n = len(c)
+    a = 2.0 / (p["ema"] + 1)
+    ema = _ema(c, p["ema"])
+    warm = _gb_warm(p)
+    buy, sell, px = [False] * n, [False] * n, [None] * n
+    direction = 0
+    for i in range(n):
+        prev = ema[i - 1] if i > 0 else ema[i]
+        if i < warm or prev <= 0:
+            continue
+        e_hi, e_lo = a * h[i] + (1 - a) * prev, a * l[i] + (1 - a) * prev
+        up, _d1 = _cross(prev, e_hi, p)
+        _u2, down = _cross(prev, e_lo, p)
+        if up and down:
+            up, down = _cross(prev, ema[i], p)
+        b = up and (not p["only_flip"] or direction != 1)
+        s = down and (not p["only_flip"] or direction != -1)
+        if not (b or s):
+            continue
+        unit = _unit(prev, p["fine"])
+        half = 0.02 * unit * p["width"]
+        e = e_hi if b else e_lo
+        if b:
+            lines = [(math.ceil((e - half) / unit - off) - 1 + off) * unit + half for off in (0.2, 0.8)]
+            line = max(x for x in lines if prev <= x < e)
+        else:
+            lines = [(math.floor((e + half) / unit - off) + 1 + off) * unit - half for off in (0.2, 0.8)]
+            line = min(x for x in lines if e < x <= prev)
+        price = (line - (1 - a) * prev) / a      # Kurs, bei dem die EMA die Linie gerade erreicht
+        price = min(h[i], max(l[i], price))
+        if b:
+            buy[i], direction, px[i] = True, 1, price
+        else:
+            sell[i], direction, px[i] = True, -1, price
+    return buy, sell, px
 
 
 # ============================================================================
@@ -304,6 +353,8 @@ async def gb_poll_loop(symbol):
     b = BOTS[symbol]
     last_processed_ts = None
     last_heartbeat = 0.0
+    cache_ts, cache_c = None, None      # zuletzt geholte GESCHLOSSENE Kerzen (fuer die Sofort-Auswertung zwischen den Kerzenschluessen)
+    handled = set()                     # (Kerzen-Zeit, Richtung): ein Sofort-Signal pro Kerze und Richtung
     while True:
         try:
             cfg = b["config"]
@@ -344,6 +395,22 @@ async def gb_poll_loop(symbol):
                         debug_log(f"⚠️ [{symbol}] Green Block: Kerzendaten unplausibel (Kerze {closed_c[-1]} vs. Live {st['last_price']}) - überspringe Durchlauf.")
                         closed_ts = None
 
+                if closed_ts and len(closed_c) > min_needed:
+                    cache_ts, cache_c = closed_ts, closed_c
+                if p["instant"] and cache_ts:
+                    lp = st["last_price"]
+                    fresh = (now * 1000 - cache_ts[-1]) / 1000 <= 2 * res_s + 300
+                    if lp is not None and fresh and len(cache_c) > min_needed:
+                        ibuy, isell, _e = await asyncio.to_thread(gb_signals, cache_c + [lp], p)
+                        tri_i = None if (ibuy[-1] and isell[-1]) else "long" if ibuy[-1] else "short" if isell[-1] else None
+                        key = (cache_ts[-1] + res_s * 1000, tri_i)   # Zeit der LAUFENDEN Kerze (so wie sie spaeter beim Schluss heisst)
+                        if tri_i is not None and key not in handled:
+                            handled.add(key)
+                            if len(handled) > 50:
+                                handled = {k for k in handled if k[0] > cache_ts[-1]}
+                            debug_log(f"⚡ [{symbol}] Green Block Sofort-Signal ({'BUY' if tri_i == 'long' else 'SELL'}) @ {lp} - EMA kreuzt die Blocklinie während der laufenden Kerze")
+                            await check_gb_signal(symbol, tri_i == "long", tri_i == "short", lp)
+
                 if closed_ts and len(closed_c) > min_needed and (last_processed_ts is None or closed_ts[-1] > last_processed_ts):
                     buy, sell, ema = await asyncio.to_thread(gb_signals, closed_c, p)
                     if due_heartbeat:
@@ -359,6 +426,9 @@ async def gb_poll_loop(symbol):
                         last_processed_ts = closed_ts[idx]
                         if first_run:
                             continue   # erste Kerze nach dem Start nur merken (kein Einstieg auf ein altes Signal)
+                        tri_c = None if (buy[idx] and sell[idx]) else "long" if buy[idx] else "short" if sell[idx] else None
+                        if p["instant"] and tri_c is not None and (closed_ts[idx], tri_c) in handled:
+                            continue   # schon beim Kreuzen sofort gehandelt
                         await check_gb_signal(symbol, buy[idx], sell[idx], price_i)
                 elif due_heartbeat and not closed_ts and (resolution in SUB_MINUTE_RESOLUTIONS or _need_fetch):
                     last_heartbeat = now
@@ -371,7 +441,7 @@ async def gb_poll_loop(symbol):
 # ============================================================================
 # BACKTEST
 # ============================================================================
-def _gb_simulate(candles, cfg, buy, sell, start_i, p):
+def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None):
     """Backtest-Gegenstueck zu check_gb_signal / check_gb_sl_tp: Einstieg/Flip zum Schlusskurs der Signalkerze, SL/TP ab der
     naechsten Kerze ueber Hoch/Tief (SL gewinnt bei Gleichzeitigkeit), Cooldown nach SL."""
     ts, h, l, c = candles[0], candles[2], candles[3], candles[4]
@@ -424,7 +494,7 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p):
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         if tri is None:
             continue
-        price = c[i]
+        price = entry_px[i] if (entry_px is not None and entry_px[i] is not None) else c[i]
         if position is None:
             if not _allowed(tri, p) or (cool_until is not None and ts[i] < cool_until):
                 continue
@@ -453,15 +523,19 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
     if not candles or len(candles[4]) < warm + 50:
         return {"error": f"Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten (mind. ~{warm + 50} nötig)."}
     ts = candles[0]
-    buy, sell, _ema_arr = await asyncio.to_thread(gb_signals, candles[4], p)
-    trades = _gb_simulate(candles, cfg, buy, sell, warm, p)
+    if p["instant"]:
+        buy, sell, px = await asyncio.to_thread(gb_signals_instant, candles[2], candles[3], candles[4], p)
+    else:
+        buy, sell, _ema_arr = await asyncio.to_thread(gb_signals, candles[4], p)
+        px = None
+    trades = _gb_simulate(candles, cfg, buy, sell, warm, p, px)
     stats = summarize_backtest_trades(trades, exclude_top_n)
     usable_days = (ts[-1] - ts[warm]) / 86_400_000 if warm < len(ts) else 0
     return {
         "symbol": symbol, "entry_mode": "green_block", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round(usable_days, 1),
         "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
-        "note": f"Ausstieg: {p['exit_mode']}; die ersten {warm} Kerzen dienen nur dem Einlaufen der EMA.",
+        "note": f"Signal: {'sofort (Naeherung ueber Hoch/Tief der Kerze)' if p['instant'] else 'bei Kerzenschluss'}; Ausstieg: {p['exit_mode']}; die ersten {warm} Kerzen dienen nur dem Einlaufen der EMA.",
         "signals_buy": sum(buy[warm:]), "signals_sell": sum(sell[warm:]),
         "stats": stats,
         "stats_long": summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
