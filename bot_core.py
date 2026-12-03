@@ -575,6 +575,18 @@ def default_config():
         "ar_trail_start_usd": float(os.getenv("AR_TRAIL_START_USD", "0")), "ar_trail_usd": float(os.getenv("AR_TRAIL_USD", "0")), "ar_be_after_tp1": os.getenv("AR_BE_AFTER_TP1", "true").lower() == "true",
         "ar_sl_to_tp1_on_tp2": os.getenv("AR_SL_TO_TP1_ON_TP2", "true").lower() == "true",
         "ar_sl_cooldown_seconds": float(os.getenv("AR_SL_COOLDOWN_SECONDS", "30.0")),
+        # ===== Green Block EMA (entry_mode green_block): EMA kreuzt die obere/untere Linie eines gruenen Blocks - Wechsel BUY/SELL =====
+        "gb_resolution": os.getenv("GB_RESOLUTION", "5m"), "gb_ema_len": int(os.getenv("GB_EMA_LEN", "9")),
+        "gb_only_flip": os.getenv("GB_ONLY_FLIP", "true").lower() == "true",
+        "gb_fine_shift": int(os.getenv("GB_FINE_SHIFT", "0")), "gb_width": float(os.getenv("GB_WIDTH", "1.0")),
+        "gb_exit_mode": os.getenv("GB_EXIT_MODE", "flip"), "gb_direction_mode": os.getenv("GB_DIRECTION_MODE", "both"),
+        "gb_sl_usd": float(os.getenv("GB_SL_USD", "0")), "gb_tp_usd": float(os.getenv("GB_TP_USD", "0")),
+        "gb_tp_mode": os.getenv("GB_TP_MODE", "single"),
+        "gb_tp1_usd": float(os.getenv("GB_TP1_USD", "5")), "gb_tp2_usd": float(os.getenv("GB_TP2_USD", "10")), "gb_tp3_usd": float(os.getenv("GB_TP3_USD", "15")),
+        "gb_tp1_pct": float(os.getenv("GB_TP1_PCT", "33")), "gb_tp2_pct": float(os.getenv("GB_TP2_PCT", "33")),
+        "gb_be_trigger_usd": float(os.getenv("GB_BE_TRIGGER_USD", "0")),
+        "gb_be_after_tp1": os.getenv("GB_BE_AFTER_TP1", "true").lower() == "true", "gb_sl_to_tp1_on_tp2": os.getenv("GB_SL_TO_TP1_ON_TP2", "true").lower() == "true",
+        "gb_sl_cooldown_seconds": float(os.getenv("GB_SL_COOLDOWN_SECONDS", "30.0")),
         # ===== Pivot Reversal (entry_mode pivot_reversal): Nachbau "ACW PIVOT REVERSAL v3" - Ausbruch ueber letztes Pivot-Hoch/-Tief, abwechselnd LONG/SHORT =====
         "pv_resolution": os.getenv("PV_RESOLUTION", "15m"),
         "pv_left": int(os.getenv("PV_LEFT", "1")), "pv_right": int(os.getenv("PV_RIGHT", "1")), "pv_buffer_pct": float(os.getenv("PV_BUFFER_PCT", "0")),
@@ -941,6 +953,7 @@ PERSISTED_STATE_KEYS = [
     "lb_sl_price", "lb_tp_price", "lb_be_price", "lb_be", "lb_sl_cooldown_until",
     "mf_sl_price", "mf_tp_price", "mf_sl_cooldown_until", "mf_tps", "mf_tp_pcts", "mf_tp_done", "mf_be", "mf_entries", "mf_last_entry",
     "ar_sl_price", "ar_tp_price", "ar_sl_cooldown_until", "ar_tps", "ar_tp_pcts", "ar_tp_done", "ar_be", "ar_entries", "ar_last_entry", "ar_best",
+    "gb_sl_price", "gb_tp_price", "gb_sl_cooldown_until", "gb_tps", "gb_tp_pcts", "gb_tp_done", "gb_be",
     "pv_sl_price", "pv_tp_price", "pv_sl_cooldown_until", "pv_tps", "pv_tp_pcts", "pv_tp_done", "pv_be", "pv_entries", "pv_last_entry",
     "mt_sl_price", "mt_tp1_price", "mt_tp2_price", "mt_tp3_price", "mt_tp1_done", "mt_tp2_done", "mt_sl_cooldown_until",
     # Scalp VWAP OBV RSI: fehlte hier komplett (anders als bei allen anderen Strategien oben) -
@@ -1136,6 +1149,7 @@ _STRATEGY_STATE_RESETS = {
     "wt_div": ("wt_div", "_wd_reset_state"),
     "mom_field": ("mom_field", "_mf_reset_state"),
     "auction_trend": ("auction", "_ar_reset_state"),
+    "green_block": ("greenblock", "_gb_reset_state"),
     "pivot_reversal": ("pivot", "_pv_reset_state"),
     "lsob": ("lsob", "_lb_reset_state"),
     "rlm": ("rlm", "_rlm_reset_state"),
@@ -2265,6 +2279,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <option value="wt_div">WT-Divergenz (WaveTrend-Divergenzen als Einstieg, Welle wie im Wellenanker, wählbarer Ausstieg, optional $-SL/-TP, Monte-Carlo-Test)</option>
       <option value="pivot_reversal">Pivot Reversal (BUY/SELL-Wechsel bei Ausbruch über das letzte Pivot-Hoch/-Tief, Heikin-Ashi/Renko wählbar, SL/TP, Teil-TPs, Break-Even)</option>
       <option value="auction_trend">Auction Range Migration Trend (schneller LONG/SHORT-Wechsel bei Trendwechsel, Flip in einer Order, SL/TP, Teil-TPs)</option>
+      <option value="green_block">Green Block EMA (EMA kreuzt die Linie eines grünen Blocks → BUY/SELL-Wechsel, SL, Break-Even, Teil-TPs)</option>
       <option value="mom_field">Momentum-Feld (BUY/SELL beim Nulldurchgang des Momentums, Hintergrund rot/grün, SL/TP, Teil-TPs)</option>
       <option value="lsob">LSOB (Sweep → Box → Ausbruch → Retest → Ablehnungskerze, TP 1:2, Break-Even bei halbem Ziel)</option>
       <option value="wae_ema">WAE-Zonen + EMA9 (WAE-Zone aus höherem Zeitrahmen, CALL/PUT bei Zone + EMA, wählbarer Ausstieg, optional $-SL/-TP)</option>
@@ -2653,7 +2668,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <select class="cfg" id="dv_direction_mode"><option value="both">Beide</option><option value="long_only">Nur Long</option><option value="short_only">Nur Short</option></select>
   </div>
   <div data-mode="dollar701"><label>Ausstieg</label>
-    <select class="cfg" id="dv_exit_mode"><option value="sltp">SL / TP / Trailing</option><option value="reverse">Reverse (immer im Trade, Gegen-Signal dreht sofort)</option></select>
+    <select class="cfg" id="dv_exit_mode"><option value="sltp">SL / TP / Trailing</option><option value="reverse">Reverse (immer im Trade, Gegen-Signal dreht sofort in einer Order; SL/TP/Trail optional, 0 = aus)</option></select>
   </div>
   <div data-mode="dollar701"><label>Stop-Loss (fester $-Verlust der Position, 0 = kein SL)</label><input type="number" step="0.1" min="0" id="dv_sl_usd"></div>
   <div data-mode="dollar701"><label>Take-Profit (fester $-Gewinn der Position, 0 = kein TP)</label><input type="number" step="0.1" min="0" id="dv_tp_usd"></div>
@@ -2902,6 +2917,29 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="auction_trend" data-requires="ar_tp_mode" data-requires-value="partial"><label>SL auf Break-Even nach TP1</label><select class="cfg" id="ar_be_after_tp1"><option value="true">An</option><option value="false">Aus</option></select></div>
   <div data-mode="auction_trend" data-requires="ar_tp_mode" data-requires-value="partial"><label>SL auf TP1 nach TP2</label><select class="cfg" id="ar_sl_to_tp1_on_tp2"><option value="true">An</option><option value="false">Aus</option></select></div>
   <div data-mode="auction_trend"><label>Cooldown nach SL (Sek.)</label><input type="number" step="1" id="ar_sl_cooldown_seconds"></div>
+  <div data-mode="green_block" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🟩 <b>Green Block EMA</b> (eigener Pine-Indikator): Um den Kurs liegen „grüne Blöcke“ in festen Preisstufen. Kreuzt die EMA die <b>obere Linie</b> eines Blocks nach oben, ist das <b>BUY (LONG)</b>; kreuzt sie die <b>untere Linie</b> eines Blocks nach unten, ist das <b>SELL (SHORT)</b>. Signal erst bei Kerzenschluss. Gegensignal dreht die Position (Wechsel), dazu SL, Break-Even und Teil-TPs.</div>
+  <div data-mode="green_block"><label>Zeitrahmen (Signal bei Kerzenschluss)</label>
+    <select class="cfg" id="gb_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
+    <input type="number" step="1" min="1" id="gb_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;">
+  </div>
+  <div data-mode="green_block"><label>EMA-Länge (Pine: 9)</label><input type="number" step="1" min="1" id="gb_ema_len"></div>
+  <div data-mode="green_block"><label>Nur abwechselnd BUY / SELL (Pine: an)</label><select class="cfg" id="gb_only_flip"><option value="true">An</option><option value="false">Aus</option></select></div>
+  <div data-mode="green_block"><label>Block-Feinheit verschieben (Dekaden, +1 = gröbere Blöcke, -1 = feinere; Pine: 0)</label><input type="number" step="1" min="-2" max="2" id="gb_fine_shift"></div>
+  <div data-mode="green_block"><label>Blockbreite (Faktor, Pine: 1,0)</label><input type="number" step="0.1" min="0.1" max="5" id="gb_width"></div>
+  <div data-mode="green_block"><label>Ausstieg</label><select class="cfg" id="gb_exit_mode"><option value="flip">Wechsel: Gegensignal dreht die Position (BUY↔SELL in einer Order)</option><option value="sltp_only">Nur SL/TP (Gegensignale ignoriert)</option></select></div>
+  <div data-mode="green_block"><label>Richtung</label><select class="cfg" id="gb_direction_mode"><option value="both">Beide</option><option value="long_only">Nur Long</option><option value="short_only">Nur Short</option></select></div>
+  <div data-mode="green_block"><label>Stop-Loss (fester $-Verlust der Position, 0 = kein SL)</label><input type="number" step="0.1" min="0" id="gb_sl_usd"></div>
+  <div data-mode="green_block"><label>Break-Even bei Gewinn ($): erreicht die Position diesen Gewinn, springt der SL auf den Einstieg (0 = aus)</label><input type="number" step="0.5" min="0" id="gb_be_trigger_usd"></div>
+  <div data-mode="green_block"><label>Take-Profit-Art</label><select class="cfg" id="gb_tp_mode"><option value="single">Ein TP (schließt alles)</option><option value="partial">Teil-TPs (TP1 / TP2 / TP3)</option></select></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="single"><label>Take-Profit (fester $-Gewinn der Position, 0 = kein TP)</label><input type="number" step="0.1" min="0" id="gb_tp_usd"></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP1 ($ Gewinn der ganzen Position, 0 = aus)</label><input type="number" step="0.1" min="0" id="gb_tp1_usd"></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP1 Teilverkauf (% der Position)</label><input type="number" step="1" min="1" max="100" id="gb_tp1_pct"></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP2 ($ Gewinn, muss größer als TP1 sein, 0 = aus)</label><input type="number" step="0.1" min="0" id="gb_tp2_usd"></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP2 Teilverkauf (% der verbleibenden Position)</label><input type="number" step="1" min="1" max="100" id="gb_tp2_pct"></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP3 ($ Gewinn, muss größer als TP2 sein, 0 = aus) - schließt den Rest</label><input type="number" step="0.1" min="0" id="gb_tp3_usd"></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>SL auf Break-Even nach TP1</label><select class="cfg" id="gb_be_after_tp1"><option value="true">An</option><option value="false">Aus</option></select></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>SL auf TP1 nach TP2</label><select class="cfg" id="gb_sl_to_tp1_on_tp2"><option value="true">An</option><option value="false">Aus</option></select></div>
+  <div data-mode="green_block"><label>Cooldown nach SL (Sek.)</label><input type="number" step="1" id="gb_sl_cooldown_seconds"></div>
   <div data-mode="pivot_reversal" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🔀 <b>Pivot Reversal</b> (Pine „ACW Pivot Reversal v3“): Der Bot merkt sich das letzte <b>Pivot-Hoch</b> und <b>Pivot-Tief</b>. Bricht eine Kerze über das Pivot-Hoch aus, ist das <b>BUY (LONG)</b>, bricht sie unter das Pivot-Tief, ist das <b>SELL (SHORT)</b> – Signale kommen nur abwechselnd. Der Bot wertet nur geschlossene Kerzen aus und dreht die Position in <b>einer</b> Order (Flip). Kerzenart wählbar: normal, <b>Heikin-Ashi</b> oder <b>Renko</b> (die Signale werden auf diesen Kerzen berechnet, SL/TP laufen auf den echten Preisen).</div>
   <div data-mode="pivot_reversal"><label>Zeitrahmen (Signal bei Kerzenschluss)</label>
     <select class="cfg" id="pv_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
@@ -5638,7 +5676,7 @@ function getResolutionField(fieldId) {
   }
   return select.value;
 }
-document.querySelectorAll('#sa_resolution, #zl_resolution, #vc_resolution, #gq_resolution, #da_resolution, #es_resolution, #ht_resolution, #cp_resolution, #utb_resolution, #wtc_resolution, #pk_resolution, #pk_mtf_tf1, #pk_mtf_tf2, #pk_mtf_tf3, #utb_mtf_tf1, #utb_mtf_tf2, #utb_mtf_tf3, #fr_resolution, #cd_resolution, #fr_zscore_resolution, #cd_zscore_resolution, #rf_resolution, #rf_zscore_resolution, #utb_zscore_resolution, #fr_mtf_tf1, #fr_adx_resolution, #sr_resolution, #sr_adx_resolution, #sr_ema_resolution, #hvd_resolution, #hvd_adx_filter_resolution, #ab_resolution, #er_resolution, #mt_resolution, #pm_resolution, #wd_resolution, #mf_resolution, #ar_resolution, #pv_resolution, #lb_resolution, #we_resolution, #pa_resolution, #dv_resolution, #ab_trend_filter_resolution, #hvd_trend_filter_resolution, #scalp_timeframe, #scalp_supertrend_filter_resolution, #liq_timeframe, #wa_timeframe').forEach(sel => {
+document.querySelectorAll('#sa_resolution, #zl_resolution, #vc_resolution, #gq_resolution, #da_resolution, #es_resolution, #ht_resolution, #cp_resolution, #utb_resolution, #wtc_resolution, #pk_resolution, #pk_mtf_tf1, #pk_mtf_tf2, #pk_mtf_tf3, #utb_mtf_tf1, #utb_mtf_tf2, #utb_mtf_tf3, #fr_resolution, #cd_resolution, #fr_zscore_resolution, #cd_zscore_resolution, #rf_resolution, #rf_zscore_resolution, #utb_zscore_resolution, #fr_mtf_tf1, #fr_adx_resolution, #sr_resolution, #sr_adx_resolution, #sr_ema_resolution, #hvd_resolution, #hvd_adx_filter_resolution, #ab_resolution, #er_resolution, #mt_resolution, #pm_resolution, #wd_resolution, #mf_resolution, #ar_resolution, #gb_resolution, #pv_resolution, #lb_resolution, #we_resolution, #pa_resolution, #dv_resolution, #ab_trend_filter_resolution, #hvd_trend_filter_resolution, #scalp_timeframe, #scalp_supertrend_filter_resolution, #liq_timeframe, #wa_timeframe').forEach(sel => {
   sel.addEventListener('change', () => {
     const customInput = document.getElementById(sel.id + '_custom_minutes');
     customInput.style.display = sel.value === 'custom' ? '' : 'none';
@@ -7470,6 +7508,16 @@ async function refresh() {
     document.getElementById('wd_use_regular').value = String(data.config.wd_use_regular !== false);
     document.getElementById('wd_use_hidden').value = String(!!data.config.wd_use_hidden);
     setResolutionField('ar_resolution', data.config.ar_resolution);
+    setResolutionField('gb_resolution', data.config.gb_resolution);
+    ['gb_ema_len', 'gb_fine_shift', 'gb_width', 'gb_sl_usd', 'gb_be_trigger_usd', 'gb_tp_usd', 'gb_tp1_usd', 'gb_tp1_pct', 'gb_tp2_usd', 'gb_tp2_pct', 'gb_tp3_usd', 'gb_sl_cooldown_seconds'].forEach(id => {
+      const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id];
+    });
+    document.getElementById('gb_only_flip').value = String(data.config.gb_only_flip !== false);
+    document.getElementById('gb_exit_mode').value = data.config.gb_exit_mode || 'flip';
+    document.getElementById('gb_direction_mode').value = data.config.gb_direction_mode || 'both';
+    document.getElementById('gb_tp_mode').value = data.config.gb_tp_mode || 'single';
+    document.getElementById('gb_be_after_tp1').value = String(data.config.gb_be_after_tp1 !== false);
+    document.getElementById('gb_sl_to_tp1_on_tp2').value = String(data.config.gb_sl_to_tp1_on_tp2 !== false);
     ['ar_atr_len', 'ar_center_inf', 'ar_territory_inf', 'ar_shock', 'ar_drive_len', 'ar_persist_len', 'ar_min_migration', 'ar_persist_inf', 'ar_reversal_thr', 'ar_overlap_len', 'ar_overlap_prot',
      'ar_be_trigger_usd', 'ar_trail_start_usd', 'ar_trail_usd', 'ar_tp1_usd', 'ar_tp2_usd', 'ar_tp3_usd', 'ar_tp1_pct', 'ar_tp2_pct', 'ar_sl_usd', 'ar_tp_usd', 'ar_sl_cooldown_seconds'].forEach(k => { document.getElementById(k).value = data.config[k]; });
     document.getElementById('ar_exit_mode').value = data.config.ar_exit_mode || 'flip';
@@ -8052,6 +8100,25 @@ function buildConfigPayload() {
     wd_use_regular: document.getElementById('wd_use_regular').value === 'true',
     wd_use_hidden: document.getElementById('wd_use_hidden').value === 'true',
     ar_resolution: getResolutionField('ar_resolution'),
+    gb_resolution: getResolutionField('gb_resolution'),
+    gb_ema_len: parseInt(document.getElementById('gb_ema_len').value) || 9,
+    gb_only_flip: document.getElementById('gb_only_flip').value === 'true',
+    gb_fine_shift: parseInt(document.getElementById('gb_fine_shift').value) || 0,
+    gb_width: parseFloat(document.getElementById('gb_width').value) || 1,
+    gb_exit_mode: document.getElementById('gb_exit_mode').value,
+    gb_direction_mode: document.getElementById('gb_direction_mode').value,
+    gb_sl_usd: parseFloat(document.getElementById('gb_sl_usd').value) || 0,
+    gb_be_trigger_usd: parseFloat(document.getElementById('gb_be_trigger_usd').value) || 0,
+    gb_tp_mode: document.getElementById('gb_tp_mode').value,
+    gb_tp_usd: parseFloat(document.getElementById('gb_tp_usd').value) || 0,
+    gb_tp1_usd: parseFloat(document.getElementById('gb_tp1_usd').value) || 0,
+    gb_tp1_pct: parseFloat(document.getElementById('gb_tp1_pct').value) || 33,
+    gb_tp2_usd: parseFloat(document.getElementById('gb_tp2_usd').value) || 0,
+    gb_tp2_pct: parseFloat(document.getElementById('gb_tp2_pct').value) || 33,
+    gb_tp3_usd: parseFloat(document.getElementById('gb_tp3_usd').value) || 0,
+    gb_be_after_tp1: document.getElementById('gb_be_after_tp1').value === 'true',
+    gb_sl_to_tp1_on_tp2: document.getElementById('gb_sl_to_tp1_on_tp2').value === 'true',
+    gb_sl_cooldown_seconds: parseFloat(document.getElementById('gb_sl_cooldown_seconds').value),
     ar_atr_len: parseInt(document.getElementById('ar_atr_len').value) || 14,
     ar_center_inf: parseFloat(document.getElementById('ar_center_inf').value) || 0.35,
     ar_territory_inf: parseFloat(document.getElementById('ar_territory_inf').value) || 0.45,
@@ -8611,7 +8678,7 @@ async def handle_config_update(request):
                 "er_tp1_close_pct", "er_tp2_close_pct", "er_sl_to_breakeven_on_tp1", "er_sl_to_tp1_on_tp2", "er_sl_cooldown_seconds",
                 "dv_resolution", "dv_sens", "dv_direction_mode", "dv_exit_mode", "dv_sl_usd", "dv_tp_usd", "dv_trail_usd", "dv_invert", "zl_resolution", "zl_length", "zl_mult", "zl_entry_mode", "zl_direction_mode", "zl_adx_min", "zl_adx_len", "zl_adx_directional", "zl_be_usd", "zl_trail_usd", "zl_trail_start_usd", "zl_ema_on", "zl_ema_len", "zl_ema_tf", "zl_invert", "zl_wf_on", "zl_wf_zone", "zl_wf_bars", "zl_exit_mode",
                 "zl_flip_on_exit", "zl_sl_mode", "zl_sl_trail", "zl_sl_usd", "zl_tp1_usd", "zl_tp1_pct", "zl_tp2_usd", "zl_tp2_pct",
-                "dv_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
+                "dv_sl_cooldown_seconds", "gb_resolution", "gb_ema_len", "gb_only_flip", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
                 "vc_resolution","vc_ema_len","vc_source","vc_anchor","vc_band_mult","vc_band_volume","vc_direction_mode","vc_sl_buffer_pct","vc_be_pct","vc_tp_mode","vc_tp_usd","vc_wa_tf","vc_wa_src","vc_wa_n1","vc_wa_n2","vc_wa_sig_len","vc_wa_wave_scale","vc_wa_zone","vc_tp1_on","vc_tp1_rr","vc_tp1_pct","vc_adx_min","vc_adx_len","vc_adx_directional","vc_cross_min_pct","vc_cross_confirm","rlm_resolution","rlm_swing_len","rlm_level_tol","rlm_min_touches","rlm_half_life","rlm_levels_per_side","rlm_min_score","rlm_reject_clv","rlm_cooldown","rlm_sl_usd","rlm_tp_usd","rlm_atr_len","rlm_tp1_r","rlm_tp2_r","rlm_tp3_r","rlm_tp1_close_pct","rlm_tp2_close_pct","rlm_direction_mode","rlm_candle_type","rlm_trend_filter","rlm_trend_tf","rlm_trend_mode","rlm_trend_ilen","rlm_trend_slen","rlm_sl_mode","rlm_be_after_tp1","rlm_reverse",
                 "tfl_resolution", "tfl_trend_tf", "tfl_trend_mode", "tfl_trend_ilen", "tfl_trend_slen", "tfl_direction_mode", "tfl_tp_usd", "tfl_sl_usd", "tfl_max_entries", "tfl_flip_mode",
                 "pm_resolution", "pm_len", "pm_long", "pm_short", "pm_direction_mode", "pm_sl_usd", "pm_tp_usd", "pm_trail_usd", "pm_sl_cooldown_seconds",

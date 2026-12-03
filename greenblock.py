@@ -1,0 +1,443 @@
+"""
+greenblock.py - eigene Strategie "Green Block EMA" (entry_mode "green_block", Config-Praefix gb_*).
+
+Nachbau des Pine-Indikators "Green Block EMA Signale": Der Kurs ist von gruenen Bloecken umgeben (Stufen im Abstand von
+einer "Einheit" = 10^(floor(log10(Preis)) + Feinheit) / 10; je Einheit zwei Bloecke bei 0,2 und 0,8). Eine EMA (Standard 9) erzeugt
+das Signal, sobald sie die OBERE Linie eines Blocks von unten nach oben kreuzt (BUY) bzw. die UNTERE Linie eines Blocks von oben
+nach unten (SELL). Signale nur auf GESCHLOSSENEN Kerzen (kein Repaint). Optional "nur abwechselnd Buy / Sell".
+
+Der Bot handelt im Wechsel-Modus (gb_exit_mode: flip = Gegensignal dreht die Position in einer Order, sltp_only = nur SL/TP).
+Dazu: fester $-SL, Break-Even bei Gewinn ($), Ein-TP oder Teil-TPs (TP1/TP2/TP3 mit Prozent, SL auf Einstieg nach TP1, SL auf TP1 nach TP2).
+"""
+
+import asyncio
+import math
+import time
+import traceback
+
+from bot_core import BOTS, debug_log, execute_entry, execute_exit, execute_reverse, execute_partial_exit
+from strategies import (
+    SUB_MINUTE_RESOLUTIONS, get_seconds_candles, fetch_candles_binance_multi,
+    summarize_backtest_trades, _fetch_cached_mo7_backtest_candles, BACKTEST_MAX_CANDLES, _bt_close_trade,
+)
+
+EXIT_MODES = ("flip", "sltp_only")
+
+
+def _res_seconds(res):
+    if res in SUB_MINUTE_RESOLUTIONS:
+        return SUB_MINUTE_RESOLUTIONS[res]
+    try:
+        n, u = int(res[:-1]), res[-1]
+        return n * {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}.get(u, 60)
+    except (ValueError, TypeError, IndexError):
+        return 60
+
+
+def _poll_delay(res, st):
+    per = _res_seconds(res)
+    if st.get("position") is not None or per <= 60:
+        return 1.0
+    into = time.time() % per
+    if into < 6:
+        return 1.0
+    return max(1.0, min(5.0, per - into - 0.5))
+
+
+def _fl(cfg, key, default):
+    v = cfg.get(key, default)
+    try:
+        return float(default if v in (None, "") else v)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _gb_params(cfg):
+    em = cfg.get("gb_exit_mode", "flip")
+    mode = cfg.get("gb_direction_mode", "both")
+    return {
+        "ema": max(1, min(500, int(_fl(cfg, "gb_ema_len", 9)))),
+        "only_flip": bool(cfg.get("gb_only_flip", True)),
+        "fine": max(-2, min(2, int(_fl(cfg, "gb_fine_shift", 0)))),
+        "width": max(0.1, min(5.0, _fl(cfg, "gb_width", 1.0))),
+        "exit_mode": em if em in EXIT_MODES else "flip",
+        "direction": mode if mode in ("both", "long_only", "short_only") else "both",
+        "sl_usd": max(0.0, _fl(cfg, "gb_sl_usd", 0.0)), "tp_usd": max(0.0, _fl(cfg, "gb_tp_usd", 0.0)),
+        "tp_mode": "partial" if cfg.get("gb_tp_mode", "single") == "partial" else "single",
+        "tp1_usd": max(0.0, _fl(cfg, "gb_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "gb_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "gb_tp3_usd", 15.0)),
+        "tp1_pct": max(1.0, min(100.0, _fl(cfg, "gb_tp1_pct", 33))), "tp2_pct": max(1.0, min(100.0, _fl(cfg, "gb_tp2_pct", 33))),
+        "be_usd": max(0.0, _fl(cfg, "gb_be_trigger_usd", 0.0)),
+        "be": bool(cfg.get("gb_be_after_tp1", True)), "sl_to_tp1": bool(cfg.get("gb_sl_to_tp1_on_tp2", True)),
+    }
+
+
+def _gb_warm(p):
+    return p["ema"] * 3 + 5
+
+
+# ============================================================================
+# SIGNALE (rein, ohne Netzwerk) - 1:1 die Pine-Logik
+# ============================================================================
+def _ema(vals, n):
+    """Pine ta.ema: Startwert = erster Wert, danach alpha = 2/(n+1)."""
+    a = 2.0 / (n + 1)
+    out, prev = [], None
+    for v in vals:
+        prev = v if prev is None else a * v + (1 - a) * prev
+        out.append(prev)
+    return out
+
+
+def _unit(price, fine):
+    return math.pow(10, math.floor(math.log10(price)) + fine) / 10.0
+
+
+def gb_signals(c, p):
+    """-> (buy[], sell[], ema[]). BUY: EMA kreuzt die obere Blocklinie nach oben; SELL: untere Blocklinie nach unten."""
+    n = len(c)
+    ema = _ema(c, p["ema"])
+    warm = _gb_warm(p)
+    buy, sell = [False] * n, [False] * n
+    direction = 0
+    for i in range(n):
+        e = ema[i]
+        prev = ema[i - 1] if i > 0 else e
+        if i < warm or prev <= 0 or e <= 0:
+            continue
+        unit = _unit(prev, p["fine"])
+        half = 0.02 * unit * p["width"]
+        up = down = False
+        for off in (0.2, 0.8):
+            top = (math.ceil((e - half) / unit - off) - 1 + off) * unit + half
+            if prev <= top and e > top:
+                up = True
+            bottom = (math.floor((e + half) / unit - off) + 1 + off) * unit - half
+            if prev >= bottom and e < bottom:
+                down = True
+        b = up and (not p["only_flip"] or direction != 1)
+        s = down and (not p["only_flip"] or direction != -1)
+        if b and s:
+            continue
+        if b:
+            buy[i], direction = True, 1
+        elif s:
+            sell[i], direction = True, -1
+    return buy, sell, ema
+
+
+# ============================================================================
+# SL / TP
+# ============================================================================
+def _gb_levels(direction, entry, size, p):
+    if not size or size <= 0:
+        return None, None
+    sgn = 1 if direction == "long" else -1
+    sl = entry - sgn * p["sl_usd"] / size if p["sl_usd"] > 0 else None
+    tp = entry + sgn * p["tp_usd"] / size if (p["tp_usd"] > 0 and p["tp_mode"] != "partial") else None
+    return sl, tp
+
+
+def _gb_ladder(direction, entry, size, p):
+    """Teil-TP-Leiter -> [(Preis, Prozent), ...]. Eine Stufe zaehlt nur, wenn ihr $-Wert > 0 UND groesser als die vorige aktive Stufe ist.
+    Die LETZTE Stufe schliesst immer den Rest (100 %)."""
+    if p["tp_mode"] != "partial" or not size or size <= 0:
+        return []
+    sgn = 1 if direction == "long" else -1
+    out, prev = [], 0.0
+    for usd, pct in ((p["tp1_usd"], p["tp1_pct"]), (p["tp2_usd"], p["tp2_pct"]), (p["tp3_usd"], 100.0)):
+        if usd > prev:
+            out.append([entry + sgn * usd / size, pct])
+            prev = usd
+    if out:
+        out[-1][1] = 100.0
+    return [(px, pc) for px, pc in out]
+
+
+def _better(direction, cur, new):
+    """Ist der neue Stop enger (in Gewinnrichtung) als der aktuelle? Ein Stop wird nie zurueckgenommen."""
+    if new is None:
+        return False
+    if cur is None:
+        return True
+    return new > cur if direction == "long" else new < cur
+
+
+def _allowed(target, p):
+    return not ((target == "long" and p["direction"] == "short_only") or (target == "short" and p["direction"] == "long_only"))
+
+
+def _gb_reset_state(st):
+    st["gb_sl_price"] = None
+    st["gb_tp_price"] = None
+    st["gb_tps"] = []
+    st["gb_tp_pcts"] = []
+    st["gb_tp_done"] = 0
+    st["gb_be"] = False
+
+
+def _set_levels(st, cfg, target, price):
+    entry = st.get("avg_entry_price") or price
+    size = st.get("total_coin_size") or 0
+    p = _gb_params(cfg)
+    st["gb_sl_price"], st["gb_tp_price"] = _gb_levels(target, entry, size, p)
+    lad = _gb_ladder(target, entry, size, p)
+    st["gb_tps"], st["gb_tp_pcts"], st["gb_tp_done"], st["gb_be"] = [x[0] for x in lad], [x[1] for x in lad], 0, False
+
+
+async def check_gb_sl_tp(symbol, price):
+    b = BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    pos = st["position"]
+    if pos is None or price is None:
+        return
+    p = _gb_params(cfg)
+    sl, tp = st.get("gb_sl_price"), st.get("gb_tp_price")
+    if sl is not None and ((pos == "long" and price <= sl) or (pos == "short" and price >= sl)):
+        prot = st.get("gb_be")
+        reason = "SL-TP1" if prot == "tp1" else "BREAKEVEN" if prot else "SL"
+        debug_log(f"🚪 [{symbol}] Green Block {reason}: {pos.upper()} @ {price} (Ziel war {round(sl, 6)})")
+        await execute_exit(symbol, price, reason)
+        if st["position"] is None:
+            if not prot:
+                st["gb_sl_cooldown_until"] = time.time() + cfg.get("gb_sl_cooldown_seconds", 30)
+            _gb_reset_state(st)
+        return
+    if p["be_usd"] > 0 and not st.get("gb_be") and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
+        entry_, size_ = st["avg_entry_price"], st["total_coin_size"]
+        pnl_ = ((price - entry_) if pos == "long" else (entry_ - price)) * size_
+        if pnl_ >= p["be_usd"] and _better(pos, st.get("gb_sl_price"), entry_):
+            st["gb_sl_price"], st["gb_be"] = entry_, "be"
+            debug_log(f"📡 [{symbol}] Green Block: {round(pnl_, 2)} $ Gewinn erreicht (Ziel {p['be_usd']:g} $) - SL auf Einstieg {round(entry_, 6)}")
+    tps = st.get("gb_tps") or []
+    if tps:
+        pcts = st.get("gb_tp_pcts") or []
+        done = int(st.get("gb_tp_done") or 0)
+        while done < len(tps) and ((pos == "long" and price >= tps[done]) or (pos == "short" and price <= tps[done])):
+            pct = pcts[done] if done < len(pcts) else 100.0
+            if done == len(tps) - 1 or pct >= 99.5:
+                debug_log(f"🎯 [{symbol}] Green Block TP{done + 1} (Rest): {pos.upper()} @ {price}")
+                await execute_exit(symbol, price, f"TP{done + 1}")
+                if st["position"] is None:
+                    _gb_reset_state(st)
+                return
+            if not await execute_partial_exit(symbol, price, pct / 100.0, f"TP{done + 1}"):
+                return
+            done += 1
+            st["gb_tp_done"] = done
+            debug_log(f"📡 [{symbol}] Green Block TP{done} erreicht - {pct:g}% geschlossen")
+            if done == 1 and p["be"] and st.get("avg_entry_price") and _better(pos, st.get("gb_sl_price"), st["avg_entry_price"]):
+                st["gb_sl_price"], st["gb_be"] = st["avg_entry_price"], "be"
+                debug_log(f"📡 [{symbol}] Green Block TP1 erreicht - SL auf Break-Even")
+            elif done == 2 and p["sl_to_tp1"] and _better(pos, st.get("gb_sl_price"), tps[0]):
+                st["gb_sl_price"], st["gb_be"] = tps[0], "tp1"
+                debug_log(f"📡 [{symbol}] Green Block TP2 erreicht - SL auf TP1")
+        return
+    if tp is not None and ((pos == "long" and price >= tp) or (pos == "short" and price <= tp)):
+        debug_log(f"🎯 [{symbol}] Green Block TP: {pos.upper()} @ {price} (Ziel war {round(tp, 6)})")
+        await execute_exit(symbol, price, "TP")
+        if st["position"] is None:
+            _gb_reset_state(st)
+
+
+async def check_gb_signal(symbol, buy_i, sell_i, price):
+    b = BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    if not cfg["bot_active"] or price is None:
+        return
+    p = _gb_params(cfg)
+    pos = st["position"]
+    tri = None if (buy_i and sell_i) else "long" if buy_i else "short" if sell_i else None
+    if tri is None:
+        return
+    if pos is None:
+        if not _allowed(tri, p) or time.time() < st.get("gb_sl_cooldown_until", 0.0):
+            return
+        debug_log(f"📡 [{symbol}] Green Block Einstieg: {'BUY' if tri == 'long' else 'SELL'} ({tri.upper()}) @ {price}")
+        await execute_entry(symbol, tri, price, is_add_on=False)
+        if st["position"] is not None:
+            _gb_reset_state(st)
+            _set_levels(st, cfg, tri, price)
+        return
+    if tri == pos or p["exit_mode"] == "sltp_only":
+        return
+    if _allowed(tri, p):
+        debug_log(f"🔄 [{symbol}] Green Block Flip: {pos.upper()} -> {tri.upper()} @ {price}")
+        if await execute_reverse(symbol, price, "GB-FLIP", size_multiplier=1.0):
+            _gb_reset_state(st)
+            _set_levels(st, cfg, tri, price)
+    else:
+        debug_log(f"🚪 [{symbol}] Green Block Gegensignal (Richtung gesperrt): {pos.upper()} schließen @ {price}")
+        await execute_exit(symbol, price, "GB-EXIT-DIR")
+        if st["position"] is None:
+            _gb_reset_state(st)
+
+
+async def gb_poll_loop(symbol):
+    """Green Block live: wertet NUR abgeschlossene Kerzen aus; SL/TP laufend gegen den Live-Preis."""
+    b = BOTS[symbol]
+    last_processed_ts = None
+    last_heartbeat = 0.0
+    while True:
+        try:
+            cfg = b["config"]
+            if cfg["entry_mode"] == "green_block" and cfg["bot_active"] and b["state"].get("session_started"):
+                resolution = cfg.get("gb_resolution", "5m")
+                p = _gb_params(cfg)
+                res_s = _res_seconds(resolution)
+                min_needed = _gb_warm(p) + 2
+                needed_bars = min(1000, max(300, p["ema"] * 6, min_needed * 2))
+                st = b["state"]
+                closed_ts = None
+                _need_fetch = True
+                if resolution in SUB_MINUTE_RESOLUTIONS:
+                    local = get_seconds_candles(st, SUB_MINUTE_RESOLUTIONS[resolution], needed_bars)
+                    if local:
+                        closed_ts, closed_o, closed_h, closed_l, closed_c = local
+                        sec_len = SUB_MINUTE_RESOLUTIONS[resolution]
+                        if closed_ts and closed_ts[-1] + sec_len * 1000 > time.time() * 1000:   # laufende Kerze nie auswerten
+                            closed_ts, closed_c = closed_ts[:-1], closed_c[:-1]
+                else:
+                    _need_fetch = last_processed_ts is None or (time.time() % res_s) < 6 or res_s <= 60
+                    data = await fetch_candles_binance_multi(symbol, resolution, count_back=needed_bars, market_type=cfg.get("binance_market_type", "spot")) if _need_fetch else None
+                    if data:
+                        timestamps, opens, highs, lows, closes = data[:5]
+                        closed_ts, closed_c = timestamps[:-1], closes[:-1]
+
+                now = time.time()
+                due_heartbeat = now - last_heartbeat > 300
+                if st["position"] is not None and st["last_price"] is not None:
+                    await check_gb_sl_tp(symbol, st["last_price"])
+
+                if closed_ts and len(closed_c) > min_needed:
+                    age = (now * 1000 - closed_ts[-1]) / 1000
+                    if age > 300 + res_s:
+                        debug_log(f"⚠️ [{symbol}] Green Block: letzte Kerze wirkt veraltet ({round(age)}s alt, Auflösung {resolution}) - überspringe Durchlauf.")
+                        closed_ts = None
+                    elif st["last_price"] is not None and closed_c[-1] and abs(closed_c[-1] - st["last_price"]) / st["last_price"] * 100 > 2.0:
+                        debug_log(f"⚠️ [{symbol}] Green Block: Kerzendaten unplausibel (Kerze {closed_c[-1]} vs. Live {st['last_price']}) - überspringe Durchlauf.")
+                        closed_ts = None
+
+                if closed_ts and len(closed_c) > min_needed and (last_processed_ts is None or closed_ts[-1] > last_processed_ts):
+                    buy, sell, ema = await asyncio.to_thread(gb_signals, closed_c, p)
+                    if due_heartbeat:
+                        last_heartbeat = now
+                        debug_log(f"💓 [{symbol}] Green Block aktiv: {resolution}, EMA {p['ema']}, Ausstieg={p['exit_mode']}, "
+                                  f"SL=${p['sl_usd']} TP=${p['tp_usd']} BE=${p['be_usd']}, Preis={closed_c[-1]}, EMA={round(ema[-1], 6)}")
+                    if last_processed_ts is None:
+                        new_indices, first_run = [len(closed_ts) - 1], True
+                    else:
+                        new_indices, first_run = [i for i in range(len(closed_ts)) if closed_ts[i] > last_processed_ts], False
+                    for idx in new_indices:
+                        price_i = st["last_price"] if (idx == len(closed_ts) - 1 and st["last_price"] is not None) else closed_c[idx]
+                        last_processed_ts = closed_ts[idx]
+                        if first_run:
+                            continue   # erste Kerze nach dem Start nur merken (kein Einstieg auf ein altes Signal)
+                        await check_gb_signal(symbol, buy[idx], sell[idx], price_i)
+                elif due_heartbeat and not closed_ts and (resolution in SUB_MINUTE_RESOLUTIONS or _need_fetch):
+                    last_heartbeat = now
+                    debug_log(f"⏳ [{symbol}] Green Block wartet: keine Kerzen erhalten (Auflösung {resolution})")
+        except Exception as e:
+            debug_log(f"⚠️ [{symbol}] Green Block-Abfrage fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
+        await asyncio.sleep(_poll_delay(b["config"].get("gb_resolution", "5m"), b["state"]))
+
+
+# ============================================================================
+# BACKTEST
+# ============================================================================
+def _gb_simulate(candles, cfg, buy, sell, start_i, p):
+    """Backtest-Gegenstueck zu check_gb_signal / check_gb_sl_tp: Einstieg/Flip zum Schlusskurs der Signalkerze, SL/TP ab der
+    naechsten Kerze ueber Hoch/Tief (SL gewinnt bei Gleichzeitigkeit), Cooldown nach SL."""
+    ts, h, l, c = candles[0], candles[2], candles[3], candles[4]
+    n = len(c)
+    margin, leverage = cfg["margin"], cfg["leverage"]
+    cooldown_ms = cfg.get("gb_sl_cooldown_seconds", 30) * 1000
+    position, trades, cool_until = None, [], None
+
+    def open_pos(direction, price, i):
+        size = (margin * leverage) / price
+        sl, tp = _gb_levels(direction, price, size, p)
+        return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp,
+                "tps": _gb_ladder(direction, price, size, p), "done": 0, "prot": False}
+
+    for i in range(max(start_i, 1), n):
+        if position is not None and position["entry_i"] < i:
+            d, e, sl, tp = position["dir"], position["entry"], position["sl"], position["tp"]
+            if sl is not None and ((d == "long" and l[i] <= sl) or (d == "short" and h[i] >= sl)):
+                prot = position["prot"]
+                _bt_close_trade(trades, d, e, sl, position["size"], i, position["entry_i"], "SL-TP1" if prot == "tp1" else "BREAKEVEN" if prot else "SL", ts=ts)
+                position = None
+                if not prot:
+                    cool_until = ts[i] + cooldown_ms
+            elif position["tps"]:
+                lad = position["tps"]
+                while position is not None and position["done"] < len(lad):
+                    px, pct = lad[position["done"]]
+                    if not ((d == "long" and h[i] >= px) or (d == "short" and l[i] <= px)):
+                        break
+                    k = position["done"]
+                    if k == len(lad) - 1 or pct >= 99.5:
+                        _bt_close_trade(trades, d, e, px, position["size"], i, position["entry_i"], f"TP{k + 1}", ts=ts)
+                        position = None
+                        break
+                    cs = position["size"] * pct / 100.0
+                    _bt_close_trade(trades, d, e, px, cs, i, position["entry_i"], f"TP{k + 1}", ts=ts)
+                    position["size"] -= cs
+                    position["done"] = k + 1
+                    if k == 0 and p["be"] and _better(d, position["sl"], e):
+                        position["sl"], position["prot"] = e, "be"
+                    elif k == 1 and p["sl_to_tp1"] and _better(d, position["sl"], lad[0][0]):
+                        position["sl"], position["prot"] = lad[0][0], "tp1"
+            elif tp is not None and ((d == "long" and h[i] >= tp) or (d == "short" and l[i] <= tp)):
+                _bt_close_trade(trades, d, e, tp, position["size"], i, position["entry_i"], "TP", ts=ts)
+                position = None
+            if position is not None and p["be_usd"] > 0 and not position["prot"]:
+                move = p["be_usd"] / position["size"]
+                if (d == "long" and h[i] - position["entry"] >= move) or (d == "short" and position["entry"] - l[i] >= move):
+                    position["sl"], position["prot"] = position["entry"], "be"
+        tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
+        if tri is None:
+            continue
+        price = c[i]
+        if position is None:
+            if not _allowed(tri, p) or (cool_until is not None and ts[i] < cool_until):
+                continue
+            position = open_pos(tri, price, i)
+            continue
+        if tri == position["dir"] or p["exit_mode"] == "sltp_only":
+            continue
+        ok = _allowed(tri, p)
+        _bt_close_trade(trades, position["dir"], position["entry"], price, position["size"], i, position["entry_i"], "GB-FLIP" if ok else "GB-EXIT-DIR", ts=ts)
+        position = open_pos(tri, price, i) if ok else None
+    if position is not None:
+        _bt_close_trade(trades, position["dir"], position["entry"], c[n - 1], position["size"], n - 1, position["entry_i"], "END-OF-BACKTEST", ts=ts)
+    return trades
+
+
+async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
+    max_candles = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    resolution = cfg.get("gb_resolution", "5m")
+    if resolution in SUB_MINUTE_RESOLUTIONS:
+        max_candles = min(max_candles, 5000)
+    p = _gb_params(cfg)
+    candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
+    if err:
+        return {"error": err}
+    warm = _gb_warm(p)
+    if not candles or len(candles[4]) < warm + 50:
+        return {"error": f"Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten (mind. ~{warm + 50} nötig)."}
+    ts = candles[0]
+    buy, sell, _ema_arr = await asyncio.to_thread(gb_signals, candles[4], p)
+    trades = _gb_simulate(candles, cfg, buy, sell, warm, p)
+    stats = summarize_backtest_trades(trades, exclude_top_n)
+    usable_days = (ts[-1] - ts[warm]) / 86_400_000 if warm < len(ts) else 0
+    return {
+        "symbol": symbol, "entry_mode": "green_block", "resolution": resolution,
+        "requested_days": days, "actual_days_covered": round(usable_days, 1),
+        "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
+        "note": f"Ausstieg: {p['exit_mode']}; die ersten {warm} Kerzen dienen nur dem Einlaufen der EMA.",
+        "signals_buy": sum(buy[warm:]), "signals_sell": sum(sell[warm:]),
+        "stats": stats,
+        "stats_long": summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
+        "stats_short": summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
+        "trades": trades,
+    }
