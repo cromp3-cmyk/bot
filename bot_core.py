@@ -953,7 +953,7 @@ PERSISTED_STATE_KEYS = [
     "lb_sl_price", "lb_tp_price", "lb_be_price", "lb_be", "lb_sl_cooldown_until",
     "mf_sl_price", "mf_tp_price", "mf_sl_cooldown_until", "mf_tps", "mf_tp_pcts", "mf_tp_done", "mf_be", "mf_entries", "mf_last_entry",
     "ar_sl_price", "ar_tp_price", "ar_sl_cooldown_until", "ar_tps", "ar_tp_pcts", "ar_tp_done", "ar_be", "ar_entries", "ar_last_entry", "ar_best",
-    "gb_sl_price", "gb_tp_price", "gb_sl_cooldown_until", "gb_tps", "gb_tp_pcts", "gb_tp_done", "gb_be",
+    "gb_sl_price", "gb_tp_price", "gb_sl_cooldown_until", "gb_tps", "gb_tp_pcts", "gb_tp_done", "gb_be", "gb_runner",
     "pv_sl_price", "pv_tp_price", "pv_sl_cooldown_until", "pv_tps", "pv_tp_pcts", "pv_tp_done", "pv_be", "pv_entries", "pv_last_entry",
     "mt_sl_price", "mt_tp1_price", "mt_tp2_price", "mt_tp3_price", "mt_tp1_done", "mt_tp2_done", "mt_sl_cooldown_until",
     # Scalp VWAP OBV RSI: fehlte hier komplett (anders als bei allen anderen Strategien oben) -
@@ -2930,15 +2930,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="green_block"><label>Richtung</label><select class="cfg" id="gb_direction_mode"><option value="both">Beide</option><option value="long_only">Nur Long</option><option value="short_only">Nur Short</option></select></div>
   <div data-mode="green_block"><label>Stop-Loss (fester $-Verlust der Position, 0 = kein SL)</label><input type="number" step="0.1" min="0" id="gb_sl_usd"></div>
   <div data-mode="green_block"><label>Break-Even bei Gewinn ($): erreicht die Position diesen Gewinn, springt der SL auf den Einstieg (0 = aus)</label><input type="number" step="0.5" min="0" id="gb_be_trigger_usd"></div>
-  <div data-mode="green_block"><label>Take-Profit-Art</label><select class="cfg" id="gb_tp_mode"><option value="single">Ein TP (schließt alles)</option><option value="partial">Teil-TPs (TP1 / TP2 / TP3)</option></select></div>
+  <div data-mode="green_block"><label>Take-Profit-Art</label><select class="cfg" id="gb_tp_mode"><option value="single">Ein TP (schließt alles)</option><option value="partial">Teil-TPs (TP1 / TP2 / TP3, feste $-Werte)</option><option value="zones">Zonen: TP1 = Mitte bis zur nächsten Zone, TP2 = Mitte der Zone danach, Rest läuft bis Gegensignal</option></select></div>
   <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="single"><label>Take-Profit (fester $-Gewinn der Position, 0 = kein TP)</label><input type="number" step="0.1" min="0" id="gb_tp_usd"></div>
   <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP1 ($ Gewinn der ganzen Position, 0 = aus)</label><input type="number" step="0.1" min="0" id="gb_tp1_usd"></div>
-  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP1 Teilverkauf (% der Position)</label><input type="number" step="1" min="1" max="100" id="gb_tp1_pct"></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-not="single"><label>TP1 Teilverkauf (% der Position)</label><input type="number" step="1" min="1" max="100" id="gb_tp1_pct"></div>
   <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP2 ($ Gewinn, muss größer als TP1 sein, 0 = aus)</label><input type="number" step="0.1" min="0" id="gb_tp2_usd"></div>
-  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP2 Teilverkauf (% der verbleibenden Position)</label><input type="number" step="1" min="1" max="100" id="gb_tp2_pct"></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-not="single"><label>TP2 Teilverkauf (% der verbleibenden Position)</label><input type="number" step="1" min="1" max="100" id="gb_tp2_pct"></div>
   <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP3 ($ Gewinn, muss größer als TP2 sein, 0 = aus) - schließt den Rest</label><input type="number" step="0.1" min="0" id="gb_tp3_usd"></div>
-  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>SL auf Break-Even nach TP1</label><select class="cfg" id="gb_be_after_tp1"><option value="true">An</option><option value="false">Aus</option></select></div>
-  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>SL auf TP1 nach TP2</label><select class="cfg" id="gb_sl_to_tp1_on_tp2"><option value="true">An</option><option value="false">Aus</option></select></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-not="single"><label>SL auf Break-Even nach TP1</label><select class="cfg" id="gb_be_after_tp1"><option value="true">An</option><option value="false">Aus</option></select></div>
+  <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-not="single"><label>SL auf TP1 nach TP2</label><select class="cfg" id="gb_sl_to_tp1_on_tp2"><option value="true">An</option><option value="false">Aus</option></select></div>
   <div data-mode="green_block"><label>Cooldown nach SL (Sek.)</label><input type="number" step="1" id="gb_sl_cooldown_seconds"></div>
   <div data-mode="pivot_reversal" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🔀 <b>Pivot Reversal</b> (Pine „ACW Pivot Reversal v3“): Der Bot merkt sich das letzte <b>Pivot-Hoch</b> und <b>Pivot-Tief</b>. Bricht eine Kerze über das Pivot-Hoch aus, ist das <b>BUY (LONG)</b>, bricht sie unter das Pivot-Tief, ist das <b>SELL (SHORT)</b> – Signale kommen nur abwechselnd. Der Bot wertet nur geschlossene Kerzen aus und dreht die Position in <b>einer</b> Order (Flip). Kerzenart wählbar: normal, <b>Heikin-Ashi</b> oder <b>Renko</b> (die Signale werden auf diesen Kerzen berechnet, SL/TP laufen auf den echten Preisen).</div>
   <div data-mode="pivot_reversal"><label>Zeitrahmen (Signal bei Kerzenschluss)</label>

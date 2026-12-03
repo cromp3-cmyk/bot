@@ -63,7 +63,7 @@ def _gb_params(cfg):
         "exit_mode": em if em in EXIT_MODES else "flip",
         "direction": mode if mode in ("both", "long_only", "short_only") else "both",
         "sl_usd": max(0.0, _fl(cfg, "gb_sl_usd", 0.0)), "tp_usd": max(0.0, _fl(cfg, "gb_tp_usd", 0.0)),
-        "tp_mode": "partial" if cfg.get("gb_tp_mode", "single") == "partial" else "single",
+        "tp_mode": cfg.get("gb_tp_mode", "single") if cfg.get("gb_tp_mode", "single") in ("single", "partial", "zones") else "single",
         "tp1_usd": max(0.0, _fl(cfg, "gb_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "gb_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "gb_tp3_usd", 15.0)),
         "tp1_pct": max(1.0, min(100.0, _fl(cfg, "gb_tp1_pct", 33))), "tp2_pct": max(1.0, min(100.0, _fl(cfg, "gb_tp2_pct", 33))),
         "be_usd": max(0.0, _fl(cfg, "gb_be_trigger_usd", 0.0)),
@@ -133,13 +133,37 @@ def _gb_levels(direction, entry, size, p):
         return None, None
     sgn = 1 if direction == "long" else -1
     sl = entry - sgn * p["sl_usd"] / size if p["sl_usd"] > 0 else None
-    tp = entry + sgn * p["tp_usd"] / size if (p["tp_usd"] > 0 and p["tp_mode"] != "partial") else None
+    tp = entry + sgn * p["tp_usd"] / size if (p["tp_usd"] > 0 and p["tp_mode"] == "single") else None
     return sl, tp
+
+
+def _gb_zone_centers(price, fine):
+    """Mitten der gruenen Bloecke (Stufen bei 0,2 und 0,8 je Einheit) rund um den Preis, aufsteigend."""
+    unit = _unit(price, fine)
+    k0 = math.floor(price / unit)
+    return sorted((k0 + k + off) * unit for k in range(-3, 5) for off in (0.2, 0.8))
+
+
+def _gb_zone_targets(direction, entry, fine):
+    """Zonen-Ziele: TP1 = Mitte der naechsten Luecke zwischen zwei Zonen in Handelsrichtung (vor dem Preis), TP2 = Mitte der Luecke danach.
+    -> (tp1, tp2)."""
+    z = _gb_zone_centers(entry, fine)
+    mids = [(z[i] + z[i + 1]) / 2.0 for i in range(len(z) - 1)]
+    if direction == "long":
+        ahead = [m for m in mids if m > entry]
+        return ahead[0], ahead[1]
+    ahead = [m for m in reversed(mids) if m < entry]
+    return ahead[0], ahead[1]
 
 
 def _gb_ladder(direction, entry, size, p):
     """Teil-TP-Leiter -> [(Preis, Prozent), ...]. Eine Stufe zaehlt nur, wenn ihr $-Wert > 0 UND groesser als die vorige aktive Stufe ist.
     Die LETZTE Stufe schliesst immer den Rest (100 %)."""
+    if p["tp_mode"] == "zones":
+        if not size or size <= 0:
+            return []
+        t1, t2 = _gb_zone_targets(direction, entry, p["fine"])
+        return [(t1, p["tp1_pct"]), (t2, p["tp2_pct"])]   # beide Teilverkaeufe; der Rest laeuft mit SL auf TP1 bis Gegensignal/SL
     if p["tp_mode"] != "partial" or not size or size <= 0:
         return []
     sgn = 1 if direction == "long" else -1
@@ -173,6 +197,7 @@ def _gb_reset_state(st):
     st["gb_tp_pcts"] = []
     st["gb_tp_done"] = 0
     st["gb_be"] = False
+    st["gb_runner"] = False
 
 
 def _set_levels(st, cfg, target, price):
@@ -182,6 +207,7 @@ def _set_levels(st, cfg, target, price):
     st["gb_sl_price"], st["gb_tp_price"] = _gb_levels(target, entry, size, p)
     lad = _gb_ladder(target, entry, size, p)
     st["gb_tps"], st["gb_tp_pcts"], st["gb_tp_done"], st["gb_be"] = [x[0] for x in lad], [x[1] for x in lad], 0, False
+    st["gb_runner"] = p["tp_mode"] == "zones"
 
 
 async def check_gb_sl_tp(symbol, price):
@@ -214,7 +240,8 @@ async def check_gb_sl_tp(symbol, price):
         done = int(st.get("gb_tp_done") or 0)
         while done < len(tps) and ((pos == "long" and price >= tps[done]) or (pos == "short" and price <= tps[done])):
             pct = pcts[done] if done < len(pcts) else 100.0
-            if done == len(tps) - 1 or pct >= 99.5:
+            runner = bool(st.get("gb_runner"))
+            if (done == len(tps) - 1 and not runner) or pct >= 99.5:
                 debug_log(f"🎯 [{symbol}] Green Block TP{done + 1} (Rest): {pos.upper()} @ {price}")
                 await execute_exit(symbol, price, f"TP{done + 1}")
                 if st["position"] is None:
@@ -375,7 +402,7 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p):
                     if not ((d == "long" and h[i] >= px) or (d == "short" and l[i] <= px)):
                         break
                     k = position["done"]
-                    if k == len(lad) - 1 or pct >= 99.5:
+                    if (k == len(lad) - 1 and p["tp_mode"] != "zones") or pct >= 99.5:
                         _bt_close_trade(trades, d, e, px, position["size"], i, position["entry_i"], f"TP{k + 1}", ts=ts)
                         position = None
                         break
