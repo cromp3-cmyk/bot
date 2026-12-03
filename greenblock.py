@@ -433,6 +433,10 @@ async def gb_poll_loop(symbol):
                 elif due_heartbeat and not closed_ts and (resolution in SUB_MINUTE_RESOLUTIONS or _need_fetch):
                     last_heartbeat = now
                     debug_log(f"⏳ [{symbol}] Green Block wartet: keine Kerzen erhalten (Auflösung {resolution})")
+            elif cfg["entry_mode"] == "green_block" and time.time() - last_heartbeat > 300:
+                last_heartbeat = time.time()
+                why = "Bot nicht gestartet (bot_active aus)" if not cfg["bot_active"] else "nach Neustart/Deploy noch nicht per Start-Knopf gestartet (session_started fehlt)"
+                debug_log(f"⏸️ [{symbol}] Green Block pausiert: {why} - Stop und dann Start druecken")
         except Exception as e:
             debug_log(f"⚠️ [{symbol}] Green Block-Abfrage fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
         await asyncio.sleep(_poll_delay(b["config"].get("gb_resolution", "5m"), b["state"]))
