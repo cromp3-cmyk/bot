@@ -5304,7 +5304,7 @@ const OV_DEF = [
   ['vwap_d','VWAP Day','#f5b83d',true], ['vwap_w','VWAP Week','#3b82f6',true], ['vwap_m','VWAP Month','#a855f7',true],
   ['vc_vwap','VWAP der Strategie','#c67600',true], ['vc_bup','VWAP Band oben','#a69b33',true], ['vc_blo','VWAP Band unten','#a69b33',true],
   ['zl_basis','Zero-Lag-Linie','#8b5cf6',true], ['zl_up','Zero-Lag Band oben','#ff1100',true], ['zl_dn','Zero-Lag Band unten','#00ffbb',true],
-  ['sa_ema','SAR-Strategie EMA','#22d3ee',true], ['sa_up','SAR (Aufwärts)','#22c55e',true], ['sa_dn','SAR (Abwärts)','#ef4444',true],
+  ['sa_ema','SAR-Strategie EMA','#22d3ee',true], ['gb_ema','Green-Block-EMA','#f59e0b',true], ['sa_up','SAR (Aufwärts)','#22c55e',true], ['sa_dn','SAR (Abwärts)','#ef4444',true],
   ['ema9','9 EMA','#e5e7eb',false], ['ema21','21 EMA','#22d3ee',true], ['ema50','50 EMA','#f97316',true],
   ['swing_h','Swing High','#f0354b',true], ['swing_l','Swing Low','#1fcf6e',true]];
 let OV = {};
@@ -8811,6 +8811,7 @@ async def handle_wa_live_chart(request):
     is_wd = cfg.get("entry_mode") == "wt_div"
     is_mf = cfg.get("entry_mode") == "mom_field"
     is_ar = cfg.get("entry_mode") == "auction_trend"
+    is_gb = cfg.get("entry_mode") == "green_block"
     is_pv = cfg.get("entry_mode") == "pivot_reversal"
     is_lb = cfg.get("entry_mode") == "lsob"
     is_tfl = cfg.get("entry_mode") == "trendfolge"
@@ -8821,7 +8822,7 @@ async def handle_wa_live_chart(request):
     tf = request.query.get("tf", "")
     SUBMIN = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "45s": 45}
     if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN:
-        tf = cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
+        tf = cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
         if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
             tf = "5m"
     if tf in SUBMIN:
@@ -8857,6 +8858,9 @@ async def handle_wa_live_chart(request):
     elif is_ar:
         from auction import ar_chart_payload
         payload = await asyncio.to_thread(ar_chart_payload, ts, o, h, l, c, cfg, 1000)
+    elif is_gb:
+        from greenblock import gb_chart_payload
+        payload = await asyncio.to_thread(gb_chart_payload, ts, o, h, l, c, cfg, 1000)
     elif is_mf:
         from mom_field import mf_chart_payload
         payload = await asyncio.to_thread(mf_chart_payload, ts, o, h, l, c, cfg, 1000)
@@ -8897,8 +8901,8 @@ async def handle_wa_live_chart(request):
         sl_usd = float(cfg.get("wa_sl_usd", 5.0))
         d = (sl_usd / size) if size else 0
         pos = {"dir": st["position"], "avg": avg, "size": size, "pnl": ((st.get("last_price") or avg) - avg) * size * (1 if st["position"] == "long" else -1),
-               "sl": ((avg - d) if st["position"] == "long" else (avg + d)) if is_wa else (st.get("rlm_sl") if is_rlm else st.get("vc_sl") if is_vc else st.get("wd_sl_price") if is_wd else st.get("mf_sl_price") if is_mf else st.get("pv_sl_price") if is_pv else st.get("ar_sl_price") if is_ar else st.get("lb_sl_price") if is_lb else None),
-               "tps": (st.get("rlm_tps") or []) if is_rlm else ((list((st.get("wd_tps") or [])[int(st.get("wd_tp_done") or 0):]) or ([st["wd_tp_price"]] if st.get("wd_tp_price") else [])) if is_wd else (list((st.get("mf_tps") or [])[int(st.get("mf_tp_done") or 0):]) or ([st["mf_tp_price"]] if st.get("mf_tp_price") else [])) if is_mf else ((list((st.get("pv_tps") or [])[int(st.get("pv_tp_done") or 0):]) or ([st["pv_tp_price"]] if st.get("pv_tp_price") else [])) if is_pv else ((list((st.get("ar_tps") or [])[int(st.get("ar_tp_done") or 0):]) or ([st["ar_tp_price"]] if st.get("ar_tp_price") else [])) if is_ar else ([st["lb_tp_price"]] if (is_lb and st.get("lb_tp_price")) else []))))}
+               "sl": ((avg - d) if st["position"] == "long" else (avg + d)) if is_wa else (st.get("gb_sl_price") if is_gb else st.get("rlm_sl") if is_rlm else st.get("vc_sl") if is_vc else st.get("wd_sl_price") if is_wd else st.get("mf_sl_price") if is_mf else st.get("pv_sl_price") if is_pv else st.get("ar_sl_price") if is_ar else st.get("lb_sl_price") if is_lb else None),
+               "tps": (list((st.get("gb_tps") or [])[int(st.get("gb_tp_done") or 0):]) or ([st["gb_tp_price"]] if st.get("gb_tp_price") else [])) if is_gb else (st.get("rlm_tps") or []) if is_rlm else ((list((st.get("wd_tps") or [])[int(st.get("wd_tp_done") or 0):]) or ([st["wd_tp_price"]] if st.get("wd_tp_price") else [])) if is_wd else (list((st.get("mf_tps") or [])[int(st.get("mf_tp_done") or 0):]) or ([st["mf_tp_price"]] if st.get("mf_tp_price") else [])) if is_mf else ((list((st.get("pv_tps") or [])[int(st.get("pv_tp_done") or 0):]) or ([st["pv_tp_price"]] if st.get("pv_tp_price") else [])) if is_pv else ((list((st.get("ar_tps") or [])[int(st.get("ar_tp_done") or 0):]) or ([st["ar_tp_price"]] if st.get("ar_tp_price") else [])) if is_ar else ([st["lb_tp_price"]] if (is_lb and st.get("lb_tp_price")) else []))))}
     gv = st.get("gc_view") if cfg.get("entry_mode") == "grid_classic" else None
     grid = {"levels": gv["levels"], "orders": gv["orders"], "lots": gv["lots"]} if gv else None
     structure = []
@@ -8959,7 +8963,7 @@ async def handle_wa_live_chart(request):
                 trade_marks.append({"time": t_in, "kind": "entry", "dir": st["position"], "price": en.get("price")})
     except Exception as e:
         debug_log(f"⚠️ Chart-Trade-Markierungen fehlgeschlagen: {e}")
-    for ln in (payload.pop("vc_lines", None) or []) + (payload.pop("zl_lines", None) or []) + (payload.pop("sa_lines", None) or []):   # Linien der Strategie
+    for ln in (payload.pop("vc_lines", None) or []) + (payload.pop("zl_lines", None) or []) + (payload.pop("sa_lines", None) or []) + (payload.pop("gb_lines", None) or []):   # Linien der Strategie
         if ln.get("data"):
             overlays.append(ln)
     payload.update({"trade_marks": trade_marks, "ok": True, "price": st.get("last_price"), "position": pos, "resolution": tf, "grid": grid, "overlays": overlays, "structure": structure,

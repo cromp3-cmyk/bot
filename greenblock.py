@@ -542,3 +542,47 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
         "stats_short": summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
         "trades": trades,
     }
+
+
+# ============================================================================
+# CHART (Bot-Dashboard): Kerzen + EMA-Linie + gruene Bloecke + BUY/SELL-Pfeile
+# ============================================================================
+GB_CHART_RANGE_PCT = 15.0   # wie im Pine-Skript: Bloecke nur im Umkreis von 15 % um den Kurs
+GB_CHART_MAX_UNITS = 6      # je Seite max. 6 Einheiten (= bis zu 26 Bloecke), damit der Chart schnell bleibt
+
+
+def gb_chart_payload(ts, o, h, l, c, cfg, max_bars=1000):
+    p = _gb_params(cfg)
+    n = len(c)
+    if n < _gb_warm(p) + 5:
+        return None
+    # Sofort-Modus: die laufende Kerze zaehlt mit (ihr "Schluss" ist der Live-Preis), sonst nur geschlossene Kerzen
+    m = n if p["instant"] else n - 1
+    buy, sell, ema = gb_signals(c[:m], p)
+    off = max(0, n - max_bars)
+    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, n)]
+    markers = []
+    for i in range(off, m):
+        if buy[i]:
+            markers.append({"time": ts[i] // 1000, "kind": "long", "price": c[i], "text": "BUY"})
+        elif sell[i]:
+            markers.append({"time": ts[i] // 1000, "kind": "short", "price": c[i], "text": "SELL"})
+    ema_line = [{"time": ts[i] // 1000, "value": round(ema[i], 8)} for i in range(off, m)]
+    # gruene Bloecke um den aktuellen Kurs (wie im Pine-Skript, ueber die ganze Breite)
+    boxes = []
+    last = c[n - 1]
+    if last > 0:
+        unit = _unit(last, p["fine"])
+        half = 0.02 * unit * p["width"]
+        kc = math.floor(last / unit)
+        max_dst = last * GB_CHART_RANGE_PCT / 100.0
+        nn = min(math.ceil(max_dst / unit), GB_CHART_MAX_UNITS)
+        t1, t2 = ts[off] // 1000, ts[n - 1] // 1000
+        for i in range(-nn, nn + 1):
+            for offs in (0.2, 0.8):
+                lvl = (kc + i + offs) * unit
+                if lvl > 0 and abs(lvl - last) <= max_dst:
+                    boxes.append({"kind": "long", "state": "open", "armed": False, "t1": t1, "t2": t2, "top": lvl + half, "bottom": lvl - half})
+    return {"candles": candles, "wt1": [], "wt2": [], "markers": markers, "levels": [], "boxes": boxes,
+            "gb_lines": [{"key": "gb_ema", "label": f"EMA {p['ema']}", "data": ema_line}],
+            "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": n}
