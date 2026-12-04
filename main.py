@@ -32,6 +32,7 @@ from wt_div import wd_poll_loop
 from mom_field import mf_poll_loop
 from auction import ar_poll_loop
 from greenblock import gb_poll_loop
+from bot_core import handle_gb_montecarlo
 from pivot import pv_poll_loop
 from lsob import lb_poll_loop
 from trendfolge import tfl_poll_loop
@@ -79,6 +80,7 @@ async def start_web_server():
     app.router.add_post("/api/we_mc", handle_we_montecarlo)
     app.router.add_post("/api/wd_mc", handle_wd_montecarlo)
     app.router.add_post("/api/ar_mc", handle_ar_montecarlo)
+    app.router.add_post("/api/gb_mc", handle_gb_montecarlo)
     app.router.add_post("/api/pv_mc", handle_pv_montecarlo)
     app.router.add_post("/api/er_sweep", handle_er_sweep)
     app.router.add_post("/api/ab_signal_sweep", handle_ab_signal_sweep)

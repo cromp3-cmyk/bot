@@ -585,6 +585,9 @@ def default_config():
         "gb_tp1_usd": float(os.getenv("GB_TP1_USD", "5")), "gb_tp2_usd": float(os.getenv("GB_TP2_USD", "10")), "gb_tp3_usd": float(os.getenv("GB_TP3_USD", "15")),
         "gb_tp1_pct": float(os.getenv("GB_TP1_PCT", "33")), "gb_tp2_pct": float(os.getenv("GB_TP2_PCT", "33")),
         "gb_be_trigger_usd": float(os.getenv("GB_BE_TRIGGER_USD", "0")),
+        "gb_be_plus_usd": float(os.getenv("GB_BE_PLUS_USD", "0")),
+        "gb_sl_line": os.getenv("GB_SL_LINE", "false").lower() == "true",
+        "gb_sl_line_buf_usd": float(os.getenv("GB_SL_LINE_BUF_USD", "0")),
         "gb_be_after_tp1": os.getenv("GB_BE_AFTER_TP1", "true").lower() == "true", "gb_sl_to_tp1_on_tp2": os.getenv("GB_SL_TO_TP1_ON_TP2", "true").lower() == "true",
         "gb_sl_cooldown_seconds": float(os.getenv("GB_SL_COOLDOWN_SECONDS", "30.0")),
         # ===== Pivot Reversal (entry_mode pivot_reversal): Nachbau "ACW PIVOT REVERSAL v3" - Ausbruch ueber letztes Pivot-Hoch/-Tief, abwechselnd LONG/SHORT =====
@@ -2931,6 +2934,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="green_block"><label>Richtung</label><select class="cfg" id="gb_direction_mode"><option value="both">Beide</option><option value="long_only">Nur Long</option><option value="short_only">Nur Short</option></select></div>
   <div data-mode="green_block"><label>Stop-Loss (fester $-Verlust der Position, 0 = kein SL)</label><input type="number" step="0.1" min="0" id="gb_sl_usd"></div>
   <div data-mode="green_block"><label>Break-Even bei Gewinn ($): erreicht die Position diesen Gewinn, springt der SL auf den Einstieg (0 = aus)</label><input type="number" step="0.5" min="0" id="gb_be_trigger_usd"></div>
+  <div data-mode="green_block"><label>Break-Even Aufschlag ($ ins Plus): der Break-Even-SL liegt um diesen Gewinn über (Long) bzw. unter (Short) dem Einstieg, damit er nicht leicht im Minus ausstoppt (0 = genau Einstieg)</label><input type="number" step="0.1" min="0" id="gb_be_plus_usd"></div>
+  <div data-mode="green_block"><label>SL an der Trigger-Linie</label><select class="cfg" id="gb_sl_line"><option value="false">Aus (nur fester $-SL)</option><option value="true">An: Long-SL unter der oberen Linie, Short-SL über der unteren Linie</option></select></div>
+  <div data-mode="green_block"><label>Abstand zur Linie ($): SL liegt um diesen Verlust-Betrag jenseits der Linie (0 = direkt auf der Linie)</label><input type="number" step="0.1" min="0" id="gb_sl_line_buf_usd"></div>
   <div data-mode="green_block"><label>Take-Profit-Art</label><select class="cfg" id="gb_tp_mode"><option value="single">Ein TP (schließt alles)</option><option value="partial">Teil-TPs (TP1 / TP2 / TP3, feste $-Werte)</option><option value="zones">Zonen: TP1 = Mitte bis zur nächsten Zone, TP2 = Mitte der Zone danach, Rest läuft bis Gegensignal</option></select></div>
   <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="single"><label>Take-Profit (fester $-Gewinn der Position, 0 = kein TP)</label><input type="number" step="0.1" min="0" id="gb_tp_usd"></div>
   <div data-mode="green_block" data-requires="gb_tp_mode" data-requires-value="partial"><label>TP1 ($ Gewinn der ganzen Position, 0 = aus)</label><input type="number" step="0.1" min="0" id="gb_tp1_usd"></div>
@@ -4509,6 +4515,89 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </table>
   <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="armc-worst-title">📉 Die 20 schlechtesten Werte (nach PnL, unabhängig von der Trade-Anzahl)</h3>
   <table id="armc-worst-table" style="display:none; margin-top:8px;">
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+</div>
+</div>
+
+<div data-mode-section="green_block" style="display:none;">
+<h2 class="section-title">🎲 Green Block EMA Monte-Carlo (frei wählbare Werte)</h2>
+<div class="panel-card">
+  <div style="font-size:13px; color:var(--text-dim); margin-bottom:12px;">
+    Hake an, <b>welche Werte</b> zufällig variiert werden sollen, und gib je einen Bereich an. Alles, was nicht angehakt ist, bleibt wie in den Einstellungen oben (Zeitrahmen, Signal-Zeitpunkt, Ausstieg, Richtung, Margin, Hebel). Die aktuellen Einstellungen laufen immer als <b>Referenz</b> mit.
+    Alle Kombinationen handeln im selben Fenster (letzte N Tage, die EMA läuft vorher ein). <b>Gegen Überanpassung:</b> die ersten 70 % sind „Training“, die letzten 30 % „Test“; „robust“ heißt: in Training UND Test im Plus, mit mindestens 3 Test-Trades. Achte auf eine <b>breite Hochebene</b> guter Werte, nicht auf einen einzelnen Spitzenwert.
+    <b>Raster statt Zufall:</b> passt der ganze Raum in die Durchläufe (z. B. EMA 3–12 × Blockbreite 1,0–4,0 in 0,1-Schritten = 310 Kombinationen bei Durchläufen ≥ 310), wird <b>jede</b> Kombination getestet. Tipp: Variiere erst EMA × Blockbreite, setze die besten Werte oben und variiere danach SL/Break-Even/TP. Zeitlimit etwa 70 Sekunden.
+  </div>
+  <table style="margin-bottom:12px;">
+    <thead><tr><th>Variieren</th><th>Wert</th><th>von</th><th>bis</th></tr></thead>
+    <tbody>
+    <tr><td><input type="checkbox" id="gbmc-on-ema" checked></td><td>EMA-Länge (aktuell Einstellung)</td>
+      <td><input type="number" step="1" id="gbmc-min-ema" value="3" style="width:80px;"></td>
+      <td><input type="number" step="1" id="gbmc-max-ema" value="12" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-width" checked></td><td>Blockbreite (Linien-Dicke)</td>
+      <td><input type="number" step="0.1" id="gbmc-min-width" value="1.0" style="width:80px;"></td>
+      <td><input type="number" step="0.1" id="gbmc-max-width" value="4.0" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-sl_usd"></td><td>Stop-Loss $ pro Position (0 = kein SL)</td>
+      <td><input type="number" step="1" id="gbmc-min-sl_usd" value="3" style="width:80px;"></td>
+      <td><input type="number" step="1" id="gbmc-max-sl_usd" value="20" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-sl_line_buf"></td><td>SL-Abstand zur Trigger-Linie $ (nur bei „SL an der Linie“ = An)</td>
+      <td><input type="number" step="0.1" id="gbmc-min-sl_line_buf" value="0" style="width:80px;"></td>
+      <td><input type="number" step="0.1" id="gbmc-max-sl_line_buf" value="5" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-be_usd"></td><td>Break-Even bei Gewinn $ (0 = aus)</td>
+      <td><input type="number" step="0.5" id="gbmc-min-be_usd" value="2" style="width:80px;"></td>
+      <td><input type="number" step="0.5" id="gbmc-max-be_usd" value="15" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-be_plus"></td><td>Break-Even Aufschlag $ ins Plus</td>
+      <td><input type="number" step="0.1" id="gbmc-min-be_plus" value="0" style="width:80px;"></td>
+      <td><input type="number" step="0.1" id="gbmc-max-be_plus" value="2" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-tp_usd"></td><td>Take-Profit $ pro Position (0 = kein TP; nur Modus „Ein TP“)</td>
+      <td><input type="number" step="1" id="gbmc-min-tp_usd" value="5" style="width:80px;"></td>
+      <td><input type="number" step="1" id="gbmc-max-tp_usd" value="40" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-tp1_usd"></td><td>Teil-TPs: TP1 $ (nur bei „Teil-TPs“)</td>
+      <td><input type="number" step="1" id="gbmc-min-tp1_usd" value="3" style="width:80px;"></td>
+      <td><input type="number" step="1" id="gbmc-max-tp1_usd" value="15" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-tp2_usd"></td><td>Teil-TPs: TP2 $ (größer als TP1)</td>
+      <td><input type="number" step="1" id="gbmc-min-tp2_usd" value="8" style="width:80px;"></td>
+      <td><input type="number" step="1" id="gbmc-max-tp2_usd" value="30" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-tp3_usd"></td><td>Teil-TPs: TP3 $ (schließt den Rest)</td>
+      <td><input type="number" step="1" id="gbmc-min-tp3_usd" value="15" style="width:80px;"></td>
+      <td><input type="number" step="1" id="gbmc-max-tp3_usd" value="60" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-tp1_pct"></td><td>Teil-TPs: TP1 Teilverkauf %</td>
+      <td><input type="number" step="1" id="gbmc-min-tp1_pct" value="20" style="width:80px;"></td>
+      <td><input type="number" step="1" id="gbmc-max-tp1_pct" value="50" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="gbmc-on-tp2_pct"></td><td>Teil-TPs: TP2 Teilverkauf % der Restposition</td>
+      <td><input type="number" step="1" id="gbmc-min-tp2_pct" value="20" style="width:80px;"></td>
+      <td><input type="number" step="1" id="gbmc-max-tp2_pct" value="60" style="width:80px;"></td></tr>
+    </tbody>
+  </table>
+  <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:12px;">
+    <div><label>Zeitraum (Tage)</label><input type="number" step="1" id="gbmc-days" value="30" style="width:90px;"></div>
+    <div><label>Durchläufe (max. 1000)</label><input type="number" step="50" min="1" max="1000" id="gbmc-runs" value="400" style="width:90px;"></div>
+    <div><label>Zufalls-Seed (leer = zufällig)</label><input type="number" step="1" id="gbmc-seed" style="width:110px;"></div>
+    <div><label>bis Seed (leer = nur einer, max. 20 Seeds)</label><input type="number" step="1" id="gbmc-seed-to" style="width:110px;"></div>
+    <div><label>Robustheits-Check: beste N ausschließen</label><input type="number" step="1" min="0" id="gbmc-exclude-top-n" value="1" style="width:90px;"></div>
+    <div><label>Max. Drawdown $ (0 = egal)</label><input type="number" step="1" min="0" id="gbmc-max-dd" value="0" style="width:90px;"></div>
+    <button id="btn-gb-mc" style="padding:12px 24px;">🎲 Monte-Carlo starten</button>
+  </div>
+  <div id="gbmc-status" style="color:var(--text-dim); font-size:13px;"></div>
+  <div id="gbmc-baseline" style="color:var(--text-dim); font-size:13px; margin-top:6px;"></div>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="gbmc-lowdd-title">🧯 Geringes Risiko (nur Gewinn-Kombinationen, sortiert nach PnL / Max-Drawdown)</h3>
+  <table id="gbmc-lowdd-table" style="display:none; margin-top:8px;">
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="gbmc-robust-title">🛡️ Robuste Kombinationen (Training UND Test im Plus, sortiert nach Test-PnL)</h3>
+  <table id="gbmc-robust-table" style="display:none; margin-top:8px;">
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="gbmc-top-title">📈 Die 30 besten Kombinationen (nach Gesamt-PnL)</h3>
+  <table id="gbmc-top-table" style="display:none; margin-top:8px;">
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="gbmc-worst-title">📉 Die 20 schlechtesten Werte (nach PnL, unabhängig von der Trade-Anzahl)</h3>
+  <table id="gbmc-worst-table" style="display:none; margin-top:8px;">
     <thead></thead>
     <tbody></tbody>
   </table>
@@ -6558,6 +6647,88 @@ document.getElementById('btn-ar-mc').addEventListener('click', async () => {
   if (sweepSymbol === currentSymbol) btn.disabled = false;
 });
 
+const GB_MC_PARAMS = [["ema", "gb_ema_len", "EMA-Länge"], ["width", "gb_width", "Blockbreite"], ["sl_usd", "gb_sl_usd", "Stop-Loss $"], ["sl_line_buf", "gb_sl_line_buf_usd", "SL-Abstand $"], ["be_usd", "gb_be_trigger_usd", "Break-Even ab $"], ["be_plus", "gb_be_plus_usd", "BE-Aufschlag $"], ["tp_usd", "gb_tp_usd", "Take-Profit $"], ["tp1_usd", "gb_tp1_usd", "TP1 $"], ["tp2_usd", "gb_tp2_usd", "TP2 $"], ["tp3_usd", "gb_tp3_usd", "TP3 $"], ["tp1_pct", "gb_tp1_pct", "TP1 %"], ["tp2_pct", "gb_tp2_pct", "TP2 %"]];
+window.gbMcData = {lowdd: [], robust: [], top: [], worst: []};
+window.gbMcVaried = [];
+const gbMcHead = (withRatio) => GB_MC_PARAMS.filter(p => window.gbMcVaried.includes(p[1])).map(p => `<th class="sortable" data-key="${p[1]}">${p[2]} ⇅</th>`).join('')
+  + '<th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Trades Test ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th>'
+  + (withRatio ? '<th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th>' : '') + '<th></th>';
+const gbMcRowHtml = (r) => {
+  const vk = GB_MC_PARAMS.filter(p => window.gbMcVaried.includes(p[1])).map(p => p[1]);
+  const apply = {}; vk.forEach(k => { apply[k] = r[k]; });
+  return `<tr>${vk.map(k => `<td>${r[k]}</td>`).join('')}
+    <td>${r.trades}</td><td>${r.win_rate_pct}%</td>
+    <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
+    <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>
+    <td class="${r.pnl_train >= 0 ? 'green' : 'red'}">${r.pnl_train}</td>
+    <td class="${r.pnl_test >= 0 ? 'green' : 'red'}">${r.pnl_test}</td>
+    <td>${r.trades_test}</td><td>${r.max_drawdown_usd}</td>
+    ${r.pnl_dd_ratio !== undefined ? `<td>${r.pnl_dd_ratio}</td>` : ''}
+    ${applyBtn(apply)}
+  </tr>`;
+};
+const gbMcKinds = ['lowdd', 'robust', 'top', 'worst'];
+document.getElementById('btn-gb-mc').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-gb-mc');
+  const statusEl = document.getElementById('gbmc-status');
+  const baseEl = document.getElementById('gbmc-baseline');
+  const sweepSymbol = currentSymbol;
+  const vary = {};
+  GB_MC_PARAMS.forEach(p => {
+    if (document.getElementById(`gbmc-on-${p[0]}`).checked) {
+      vary[p[0]] = [parseFloat(document.getElementById(`gbmc-min-${p[0]}`).value), parseFloat(document.getElementById(`gbmc-max-${p[0]}`).value)];
+    }
+  });
+  if (!Object.keys(vary).length) { statusEl.innerText = '❌ Bitte mindestens einen Wert zum Variieren anhaken.'; return; }
+  const payload = {
+    vary, days: parseInt(document.getElementById('gbmc-days').value) || 60,
+    runs: parseInt(document.getElementById('gbmc-runs').value) || 200,
+    seed: document.getElementById('gbmc-seed').value,
+    exclude_top_n: parseInt(document.getElementById('gbmc-exclude-top-n').value) || 0,
+    max_dd_usd: parseFloat(document.getElementById('gbmc-max-dd').value) || 0,
+    config: buildConfigPayload(),
+  };
+  btn.disabled = true;
+  gbMcKinds.forEach(k => { document.getElementById(`gbmc-${k}-table`).style.display = 'none'; document.getElementById(`gbmc-${k}-title`).style.display = 'none'; });
+  baseEl.innerText = '';
+  statusEl.innerText = `⏳ Lade Kerzen und teste die Zufalls-Kombinationen...`;
+  try {
+    const s1 = parseInt(payload.seed), s2 = parseInt(document.getElementById('gbmc-seed-to').value);
+    const seeds = (!isNaN(s1) && !isNaN(s2) && s2 > s1) ? Array.from({length: Math.min(s2 - s1 + 1, 20)}, (_, i) => s1 + i) : [payload.seed];
+    let data = null;
+    for (let si = 0; si < seeds.length; si++) {
+      if (seeds.length > 1) statusEl.innerText = `⏳ Seed ${seeds[si]} (${si + 1} von ${seeds.length})...`;
+      const res = await fetch(`/api/gb_mc?symbol=${sweepSymbol}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...payload, seed: seeds[si]})});
+      const d = await res.json();
+      if (sweepSymbol !== currentSymbol) return;
+      if (d.error) { data = d; break; }
+      data = si === 0 ? d : wdMergeMc(data, d);
+    }
+    if (seeds.length > 1 && data && !data.error) data.note = `Seeds ${seeds[0]} bis ${seeds[seeds.length - 1]} zusammengeführt (Listen = die besten über alle Seeds, doppelte Kombinationen entfernt). ` + (data.note || '');
+    if (data.error) {
+      statusEl.innerText = `❌ ${data.error}`;
+    } else {
+      statusEl.innerText = `${data.combos_tested} von ${data.combos_requested} Kombinationen getestet auf ${data.candles_processed} Kerzen (${data.actual_days_covered} Tage geladen, getestet wird das Fenster der letzten ${data.usable_days} Tage - der Rest ist Einlaufzeit; ${data.resolution}, Ausstieg ${data.exit_mode}) - ${data.profitable_pct}% der Kombinationen (mit mind. ${data.min_reliable_trades} Trades) im Plus, Median ${data.median_pnl_usd} $. Test = letzte ${data.test_fraction_pct}% des Zeitraums. ${data.note ? data.note + ' ' : ''}Robust (Training UND Test im Plus): ${data.robust_count}. Gewinn-Kombinationen${data.max_dd_limit > 0 ? ' mit Max-DD ≤ ' + data.max_dd_limit + ' $' : ''}: ${data.lowdd_count}.`;
+      const b = data.baseline;
+      baseEl.innerText = `Referenz (aktuelle Einstellungen): ${b.trades} Trades, PnL ${b.total_pnl_usd} $ (Training ${b.pnl_train} / Test ${b.pnl_test}), Max DD ${b.max_drawdown_usd} $`;
+      window.gbMcVaried = data.varied || [];
+      window.gbMcData = {lowdd: data.lowdd_results || [], robust: data.robust_results || [], top: data.results || [], worst: data.worst_results || []};
+      gbMcKinds.forEach(k => {
+        document.querySelector(`#gbmc-${k}-table thead`).innerHTML = `<tr>${gbMcHead(k === 'lowdd')}</tr>`;
+        makeSortableTable(`gbmc-${k}-table`, () => window.gbMcData[k], gbMcRowHtml)();
+        if (window.gbMcData[k].length) {
+          document.getElementById(`gbmc-${k}-table`).style.display = '';
+          document.getElementById(`gbmc-${k}-title`).style.display = '';
+        }
+      });
+    }
+  } catch (e) {
+    if (sweepSymbol !== currentSymbol) return;
+    statusEl.innerText = `❌ Fehler: ${e}`;
+  }
+  if (sweepSymbol === currentSymbol) btn.disabled = false;
+});
+
 const PV_MC_PARAMS = [["left", "pv_left", "Pivot links"], ["right", "pv_right", "Pivot rechts"], ["buffer", "pv_buffer_pct", "Puffer %"], ["be_usd", "pv_be_trigger_usd", "Break-Even ab $"], ["sl_usd", "pv_sl_usd", "Stop-Loss $"], ["tp_usd", "pv_tp_usd", "Take-Profit $"], ["tp1_usd", "pv_tp1_usd", "TP1 $"], ["tp2_usd", "pv_tp2_usd", "TP2 $"], ["tp3_usd", "pv_tp3_usd", "TP3 $"], ["tp1_pct", "pv_tp1_pct", "TP1 %"], ["tp2_pct", "pv_tp2_pct", "TP2 %"]];
 window.pvMcData = {lowdd: [], robust: [], top: [], worst: []};
 window.pvMcVaried = [];
@@ -7510,11 +7681,12 @@ async function refresh() {
     document.getElementById('wd_use_hidden').value = String(!!data.config.wd_use_hidden);
     setResolutionField('ar_resolution', data.config.ar_resolution);
     setResolutionField('gb_resolution', data.config.gb_resolution);
-    ['gb_ema_len', 'gb_fine_shift', 'gb_width', 'gb_sl_usd', 'gb_be_trigger_usd', 'gb_tp_usd', 'gb_tp1_usd', 'gb_tp1_pct', 'gb_tp2_usd', 'gb_tp2_pct', 'gb_tp3_usd', 'gb_sl_cooldown_seconds'].forEach(id => {
+    ['gb_ema_len', 'gb_fine_shift', 'gb_width', 'gb_sl_usd', 'gb_be_trigger_usd', 'gb_be_plus_usd', 'gb_sl_line_buf_usd', 'gb_tp_usd', 'gb_tp1_usd', 'gb_tp1_pct', 'gb_tp2_usd', 'gb_tp2_pct', 'gb_tp3_usd', 'gb_sl_cooldown_seconds'].forEach(id => {
       const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id];
     });
     document.getElementById('gb_only_flip').value = String(data.config.gb_only_flip !== false);
     document.getElementById('gb_instant').value = String(data.config.gb_instant !== false);
+    document.getElementById('gb_sl_line').value = String(!!data.config.gb_sl_line);
     document.getElementById('gb_exit_mode').value = data.config.gb_exit_mode || 'flip';
     document.getElementById('gb_direction_mode').value = data.config.gb_direction_mode || 'both';
     document.getElementById('gb_tp_mode').value = data.config.gb_tp_mode || 'single';
@@ -8112,6 +8284,9 @@ function buildConfigPayload() {
     gb_direction_mode: document.getElementById('gb_direction_mode').value,
     gb_sl_usd: parseFloat(document.getElementById('gb_sl_usd').value) || 0,
     gb_be_trigger_usd: parseFloat(document.getElementById('gb_be_trigger_usd').value) || 0,
+    gb_be_plus_usd: parseFloat(document.getElementById('gb_be_plus_usd').value) || 0,
+    gb_sl_line: document.getElementById('gb_sl_line').value === 'true',
+    gb_sl_line_buf_usd: parseFloat(document.getElementById('gb_sl_line_buf_usd').value) || 0,
     gb_tp_mode: document.getElementById('gb_tp_mode').value,
     gb_tp_usd: parseFloat(document.getElementById('gb_tp_usd').value) || 0,
     gb_tp1_usd: parseFloat(document.getElementById('gb_tp1_usd').value) || 0,
@@ -8681,7 +8856,7 @@ async def handle_config_update(request):
                 "er_tp1_close_pct", "er_tp2_close_pct", "er_sl_to_breakeven_on_tp1", "er_sl_to_tp1_on_tp2", "er_sl_cooldown_seconds",
                 "dv_resolution", "dv_sens", "dv_direction_mode", "dv_exit_mode", "dv_sl_usd", "dv_tp_usd", "dv_trail_usd", "dv_invert", "zl_resolution", "zl_length", "zl_mult", "zl_entry_mode", "zl_direction_mode", "zl_adx_min", "zl_adx_len", "zl_adx_directional", "zl_be_usd", "zl_trail_usd", "zl_trail_start_usd", "zl_ema_on", "zl_ema_len", "zl_ema_tf", "zl_invert", "zl_wf_on", "zl_wf_zone", "zl_wf_bars", "zl_exit_mode",
                 "zl_flip_on_exit", "zl_sl_mode", "zl_sl_trail", "zl_sl_usd", "zl_tp1_usd", "zl_tp1_pct", "zl_tp2_usd", "zl_tp2_pct",
-                "dv_sl_cooldown_seconds", "gb_resolution", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
+                "dv_sl_cooldown_seconds", "gb_resolution", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
                 "vc_resolution","vc_ema_len","vc_source","vc_anchor","vc_band_mult","vc_band_volume","vc_direction_mode","vc_sl_buffer_pct","vc_be_pct","vc_tp_mode","vc_tp_usd","vc_wa_tf","vc_wa_src","vc_wa_n1","vc_wa_n2","vc_wa_sig_len","vc_wa_wave_scale","vc_wa_zone","vc_tp1_on","vc_tp1_rr","vc_tp1_pct","vc_adx_min","vc_adx_len","vc_adx_directional","vc_cross_min_pct","vc_cross_confirm","rlm_resolution","rlm_swing_len","rlm_level_tol","rlm_min_touches","rlm_half_life","rlm_levels_per_side","rlm_min_score","rlm_reject_clv","rlm_cooldown","rlm_sl_usd","rlm_tp_usd","rlm_atr_len","rlm_tp1_r","rlm_tp2_r","rlm_tp3_r","rlm_tp1_close_pct","rlm_tp2_close_pct","rlm_direction_mode","rlm_candle_type","rlm_trend_filter","rlm_trend_tf","rlm_trend_mode","rlm_trend_ilen","rlm_trend_slen","rlm_sl_mode","rlm_be_after_tp1","rlm_reverse",
                 "tfl_resolution", "tfl_trend_tf", "tfl_trend_mode", "tfl_trend_ilen", "tfl_trend_slen", "tfl_direction_mode", "tfl_tp_usd", "tfl_sl_usd", "tfl_max_entries", "tfl_flip_mode",
                 "pm_resolution", "pm_len", "pm_long", "pm_short", "pm_direction_mode", "pm_sl_usd", "pm_tp_usd", "pm_trail_usd", "pm_sl_cooldown_seconds",
@@ -9496,6 +9671,37 @@ async def handle_ar_montecarlo(request):
         return web.json_response({"error": "Monte-Carlo-Test abgebrochen (Zeitlimit) - weniger Durchläufe oder kürzeren Zeitraum wählen."}, status=504)
     except Exception as e:
         debug_log(f"⚠️ [{symbol}] Auction-Monte-Carlo fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
+        return web.json_response({"error": f"Monte-Carlo fehlgeschlagen: {e}"}, status=500)
+    return web.json_response(result)
+
+
+async def handle_gb_montecarlo(request):
+    """Monte-Carlo fuer Green Block: zufaellige Kombinationen der ausgewaehlten Werte mit Training/Test-Trennung."""
+    from greenblock import run_gb_montecarlo
+    symbol = request.query.get("symbol", SYMBOLS[0]).upper()
+    if symbol not in BOTS:
+        return web.json_response({"error": "unknown symbol"}, status=404)
+    body = await request.json()
+    try:
+        days = max(1, min(365, int(body.get("days", 60))))
+        runs = max(1, min(1000, int(body.get("runs", 200))))
+        vary = {str(k): (float(v[0]), float(v[1])) for k, v in (body.get("vary") or {}).items()}
+        exclude_top_n = max(0, min(50, int(body.get("exclude_top_n", 1))))
+        max_dd_usd = max(0.0, float(body.get("max_dd_usd") or 0))
+        seed = body.get("seed")
+        seed = int(seed) if seed not in (None, "") else None
+    except (TypeError, ValueError, IndexError, AttributeError):
+        return web.json_response({"error": "Ungültige Zahlenwerte in den Bereichen."}, status=400)
+    cfg = dict(BOTS[symbol]["config"])
+    overrides = body.get("config")
+    if isinstance(overrides, dict):
+        cfg.update({k: v for k, v in overrides.items() if k in cfg})
+    try:
+        result = await asyncio.wait_for(run_gb_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n, seed, max_dd_usd), timeout=BACKTEST_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        return web.json_response({"error": "Monte-Carlo-Test abgebrochen (Zeitlimit) - weniger Durchläufe oder kürzeren Zeitraum wählen."}, status=504)
+    except Exception as e:
+        debug_log(f"⚠️ [{symbol}] Green-Block-Monte-Carlo fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
         return web.json_response({"error": f"Monte-Carlo fehlgeschlagen: {e}"}, status=500)
     return web.json_response(result)
 

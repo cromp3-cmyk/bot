@@ -11,7 +11,9 @@ Dazu: fester $-SL, Break-Even bei Gewinn ($), Ein-TP oder Teil-TPs (TP1/TP2/TP3 
 """
 
 import asyncio
+import itertools
 import math
+import random
 import time
 import traceback
 
@@ -68,6 +70,8 @@ def _gb_params(cfg):
         "tp1_usd": max(0.0, _fl(cfg, "gb_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "gb_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "gb_tp3_usd", 15.0)),
         "tp1_pct": max(1.0, min(100.0, _fl(cfg, "gb_tp1_pct", 33))), "tp2_pct": max(1.0, min(100.0, _fl(cfg, "gb_tp2_pct", 33))),
         "be_usd": max(0.0, _fl(cfg, "gb_be_trigger_usd", 0.0)),
+        "be_plus": max(0.0, _fl(cfg, "gb_be_plus_usd", 0.0)),
+        "sl_line": bool(cfg.get("gb_sl_line", False)), "sl_line_buf": max(0.0, _fl(cfg, "gb_sl_line_buf_usd", 0.0)),
         "be": bool(cfg.get("gb_be_after_tp1", True)), "sl_to_tp1": bool(cfg.get("gb_sl_to_tp1_on_tp2", True)),
     }
 
@@ -108,6 +112,22 @@ def _cross(prev, e, p):
     return up, down
 
 
+def _gb_line(ema, i, direction, p):
+    """Die Blocklinie, die die EMA bei Kerze i gekreuzt hat (BUY: obere Linie nach oben, SELL: untere Linie nach unten) - oder None."""
+    if i < 1:
+        return None
+    prev, e = ema[i - 1], ema[i]
+    unit = _unit(prev, p["fine"])
+    half = 0.02 * unit * p["width"]
+    if direction == "long":
+        c = [(math.ceil((e - half) / unit - off) - 1 + off) * unit + half for off in (0.2, 0.8)]
+        c = [x for x in c if prev <= x < e]
+        return max(c) if c else None
+    c = [(math.floor((e + half) / unit - off) + 1 + off) * unit - half for off in (0.2, 0.8)]
+    c = [x for x in c if e < x <= prev]
+    return min(c) if c else None
+
+
 def gb_signals(c, p):
     """-> (buy[], sell[], ema[]). BUY: EMA kreuzt die obere Blocklinie nach oben; SELL: untere Blocklinie nach unten.
     Auswertung mit dem SCHLUSSKURS jeder Kerze (so auch live, wenn die letzte Kerze der aktuelle Preis ist -> Sofort-Signal)."""
@@ -141,7 +161,7 @@ def gb_signals_instant(h, l, c, p):
     a = 2.0 / (p["ema"] + 1)
     ema = _ema(c, p["ema"])
     warm = _gb_warm(p)
-    buy, sell, px = [False] * n, [False] * n, [None] * n
+    buy, sell, px, lines_out = [False] * n, [False] * n, [None] * n, [None] * n
     direction = 0
     for i in range(n):
         prev = ema[i - 1] if i > 0 else ema[i]
@@ -167,21 +187,33 @@ def gb_signals_instant(h, l, c, p):
             line = min(x for x in lines if e < x <= prev)
         price = (line - (1 - a) * prev) / a      # Kurs, bei dem die EMA die Linie gerade erreicht
         price = min(h[i], max(l[i], price))
+        lines_out[i] = line
         if b:
             buy[i], direction, px[i] = True, 1, price
         else:
             sell[i], direction, px[i] = True, -1, price
-    return buy, sell, px
+    return buy, sell, px, lines_out
 
 
 # ============================================================================
 # SL / TP
 # ============================================================================
-def _gb_levels(direction, entry, size, p):
+def _gb_be_px(direction, entry, size, p):
+    """Break-Even-Preis: Einstieg, auf Wunsch um gb_be_plus_usd ($) ins Plus verschoben."""
+    if p["be_plus"] > 0 and size and size > 0:
+        return entry + (1 if direction == "long" else -1) * p["be_plus"] / size
+    return entry
+
+
+def _gb_levels(direction, entry, size, p, line=None):
     if not size or size <= 0:
         return None, None
     sgn = 1 if direction == "long" else -1
     sl = entry - sgn * p["sl_usd"] / size if p["sl_usd"] > 0 else None
+    if p["sl_line"] and line is not None:
+        s_ = line - sgn * p["sl_line_buf"] / size    # Long: unter der oberen Linie, Short: ueber der unteren Linie
+        if (direction == "long" and s_ < entry) or (direction == "short" and s_ > entry):
+            sl = s_
     tp = entry + sgn * p["tp_usd"] / size if (p["tp_usd"] > 0 and p["tp_mode"] == "single") else None
     return sl, tp
 
@@ -249,11 +281,11 @@ def _gb_reset_state(st):
     st["gb_runner"] = False
 
 
-def _set_levels(st, cfg, target, price):
+def _set_levels(st, cfg, target, price, line=None):
     entry = st.get("avg_entry_price") or price
     size = st.get("total_coin_size") or 0
     p = _gb_params(cfg)
-    st["gb_sl_price"], st["gb_tp_price"] = _gb_levels(target, entry, size, p)
+    st["gb_sl_price"], st["gb_tp_price"] = _gb_levels(target, entry, size, p, line)
     lad = _gb_ladder(target, entry, size, p)
     st["gb_tps"], st["gb_tp_pcts"], st["gb_tp_done"], st["gb_be"] = [x[0] for x in lad], [x[1] for x in lad], 0, False
     st["gb_runner"] = p["tp_mode"] == "zones"
@@ -280,9 +312,10 @@ async def check_gb_sl_tp(symbol, price):
     if p["be_usd"] > 0 and not st.get("gb_be") and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
         entry_, size_ = st["avg_entry_price"], st["total_coin_size"]
         pnl_ = ((price - entry_) if pos == "long" else (entry_ - price)) * size_
-        if pnl_ >= p["be_usd"] and _better(pos, st.get("gb_sl_price"), entry_):
-            st["gb_sl_price"], st["gb_be"] = entry_, "be"
-            debug_log(f"📡 [{symbol}] Green Block: {round(pnl_, 2)} $ Gewinn erreicht (Ziel {p['be_usd']:g} $) - SL auf Einstieg {round(entry_, 6)}")
+        be_px = _gb_be_px(pos, entry_, size_, p)
+        if pnl_ >= p["be_usd"] and _better(pos, st.get("gb_sl_price"), be_px):
+            st["gb_sl_price"], st["gb_be"] = be_px, "be"
+            debug_log(f"📡 [{symbol}] Green Block: {round(pnl_, 2)} $ Gewinn erreicht (Ziel {p['be_usd']:g} $) - SL auf Break-Even {round(be_px, 6)}" + (f" (+{p['be_plus']:g} $)" if p["be_plus"] > 0 else ""))
     tps = st.get("gb_tps") or []
     if tps:
         pcts = st.get("gb_tp_pcts") or []
@@ -301,8 +334,9 @@ async def check_gb_sl_tp(symbol, price):
             done += 1
             st["gb_tp_done"] = done
             debug_log(f"📡 [{symbol}] Green Block TP{done} erreicht - {pct:g}% geschlossen")
-            if done == 1 and p["be"] and st.get("avg_entry_price") and _better(pos, st.get("gb_sl_price"), st["avg_entry_price"]):
-                st["gb_sl_price"], st["gb_be"] = st["avg_entry_price"], "be"
+            be_px = _gb_be_px(pos, st["avg_entry_price"], st.get("total_coin_size") or 0, p) if st.get("avg_entry_price") else None
+            if done == 1 and p["be"] and be_px is not None and _better(pos, st.get("gb_sl_price"), be_px):
+                st["gb_sl_price"], st["gb_be"] = be_px, "be"
                 debug_log(f"📡 [{symbol}] Green Block TP1 erreicht - SL auf Break-Even")
             elif done == 2 and p["sl_to_tp1"] and _better(pos, st.get("gb_sl_price"), tps[0]):
                 st["gb_sl_price"], st["gb_be"] = tps[0], "tp1"
@@ -315,7 +349,7 @@ async def check_gb_sl_tp(symbol, price):
             _gb_reset_state(st)
 
 
-async def check_gb_signal(symbol, buy_i, sell_i, price):
+async def check_gb_signal(symbol, buy_i, sell_i, price, line=None):
     b = BOTS[symbol]
     st, cfg = b["state"], b["config"]
     if not cfg["bot_active"] or price is None:
@@ -332,7 +366,7 @@ async def check_gb_signal(symbol, buy_i, sell_i, price):
         await execute_entry(symbol, tri, price, is_add_on=False)
         if st["position"] is not None:
             _gb_reset_state(st)
-            _set_levels(st, cfg, tri, price)
+            _set_levels(st, cfg, tri, price, line)
         return
     if tri == pos or p["exit_mode"] == "sltp_only":
         return
@@ -340,7 +374,7 @@ async def check_gb_signal(symbol, buy_i, sell_i, price):
         debug_log(f"🔄 [{symbol}] Green Block Flip: {pos.upper()} -> {tri.upper()} @ {price}")
         if await execute_reverse(symbol, price, "GB-FLIP", size_multiplier=1.0):
             _gb_reset_state(st)
-            _set_levels(st, cfg, tri, price)
+            _set_levels(st, cfg, tri, price, line)
     else:
         debug_log(f"🚪 [{symbol}] Green Block Gegensignal (Richtung gesperrt): {pos.upper()} schließen @ {price}")
         await execute_exit(symbol, price, "GB-EXIT-DIR")
@@ -409,7 +443,7 @@ async def gb_poll_loop(symbol):
                             if len(handled) > 50:
                                 handled = {k for k in handled if k[0] > cache_ts[-1]}
                             debug_log(f"⚡ [{symbol}] Green Block Sofort-Signal ({'BUY' if tri_i == 'long' else 'SELL'}) @ {lp} - EMA kreuzt die Blocklinie während der laufenden Kerze")
-                            await check_gb_signal(symbol, tri_i == "long", tri_i == "short", lp)
+                            await check_gb_signal(symbol, tri_i == "long", tri_i == "short", lp, _gb_line(_e, len(_e) - 1, tri_i, p))
 
                 if closed_ts and len(closed_c) > min_needed and (last_processed_ts is None or closed_ts[-1] > last_processed_ts):
                     buy, sell, ema = await asyncio.to_thread(gb_signals, closed_c, p)
@@ -429,7 +463,7 @@ async def gb_poll_loop(symbol):
                         tri_c = None if (buy[idx] and sell[idx]) else "long" if buy[idx] else "short" if sell[idx] else None
                         if p["instant"] and tri_c is not None and (closed_ts[idx], tri_c) in handled:
                             continue   # schon beim Kreuzen sofort gehandelt
-                        await check_gb_signal(symbol, buy[idx], sell[idx], price_i)
+                        await check_gb_signal(symbol, buy[idx], sell[idx], price_i, _gb_line(ema, idx, tri_c, p) if tri_c else None)
                 elif due_heartbeat and not closed_ts and (resolution in SUB_MINUTE_RESOLUTIONS or _need_fetch):
                     last_heartbeat = now
                     debug_log(f"⏳ [{symbol}] Green Block wartet: keine Kerzen erhalten (Auflösung {resolution})")
@@ -445,7 +479,7 @@ async def gb_poll_loop(symbol):
 # ============================================================================
 # BACKTEST
 # ============================================================================
-def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None):
+def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None):
     """Backtest-Gegenstueck zu check_gb_signal / check_gb_sl_tp: Einstieg/Flip zum Schlusskurs der Signalkerze, SL/TP ab der
     naechsten Kerze ueber Hoch/Tief (SL gewinnt bei Gleichzeitigkeit), Cooldown nach SL."""
     ts, h, l, c = candles[0], candles[2], candles[3], candles[4]
@@ -456,7 +490,7 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None):
 
     def open_pos(direction, price, i):
         size = (margin * leverage) / price
-        sl, tp = _gb_levels(direction, price, size, p)
+        sl, tp = _gb_levels(direction, price, size, p, lines[i] if lines else None)
         return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp,
                 "tps": _gb_ladder(direction, price, size, p), "done": 0, "prot": False}
 
@@ -484,8 +518,8 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None):
                     _bt_close_trade(trades, d, e, px, cs, i, position["entry_i"], f"TP{k + 1}", ts=ts)
                     position["size"] -= cs
                     position["done"] = k + 1
-                    if k == 0 and p["be"] and _better(d, position["sl"], e):
-                        position["sl"], position["prot"] = e, "be"
+                    if k == 0 and p["be"] and _better(d, position["sl"], _gb_be_px(d, e, position["size"], p)):
+                        position["sl"], position["prot"] = _gb_be_px(d, e, position["size"], p), "be"
                     elif k == 1 and p["sl_to_tp1"] and _better(d, position["sl"], lad[0][0]):
                         position["sl"], position["prot"] = lad[0][0], "tp1"
             elif tp is not None and ((d == "long" and h[i] >= tp) or (d == "short" and l[i] <= tp)):
@@ -494,7 +528,7 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None):
             if position is not None and p["be_usd"] > 0 and not position["prot"]:
                 move = p["be_usd"] / position["size"]
                 if (d == "long" and h[i] - position["entry"] >= move) or (d == "short" and position["entry"] - l[i] >= move):
-                    position["sl"], position["prot"] = position["entry"], "be"
+                    position["sl"], position["prot"] = _gb_be_px(d, position["entry"], position["size"], p), "be"
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         if tri is None:
             continue
@@ -528,11 +562,12 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
         return {"error": f"Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten (mind. ~{warm + 50} nötig)."}
     ts = candles[0]
     if p["instant"]:
-        buy, sell, px = await asyncio.to_thread(gb_signals_instant, candles[2], candles[3], candles[4], p)
+        buy, sell, px, lines = await asyncio.to_thread(gb_signals_instant, candles[2], candles[3], candles[4], p)
     else:
         buy, sell, _ema_arr = await asyncio.to_thread(gb_signals, candles[4], p)
+        lines = [(_gb_line(_ema_arr, i, "long" if buy[i] else "short", p) if (buy[i] or sell[i]) else None) for i in range(len(buy))]
         px = None
-    trades = _gb_simulate(candles, cfg, buy, sell, warm, p, px)
+    trades = _gb_simulate(candles, cfg, buy, sell, warm, p, px, lines)
     stats = summarize_backtest_trades(trades, exclude_top_n)
     usable_days = (ts[-1] - ts[warm]) / 86_400_000 if warm < len(ts) else 0
     return {
@@ -545,6 +580,177 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
         "stats_long": summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
         "stats_short": summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
         "trades": trades,
+    }
+
+
+# ============================================================================
+# MONTE-CARLO: Kombinationen der AUSGEWAEHLTEN Werte (Raster, wenn der ganze Raum in die Durchlaeufe passt, sonst Zufall)
+# ============================================================================
+GB_MC_PARAMS = {   # Kurzschluessel (= Schluessel in _gb_params) -> (Config-Schluessel, Typ, Nachkommastellen)
+    "ema": ("gb_ema_len", int, 0), "width": ("gb_width", float, 1),
+    "sl_usd": ("gb_sl_usd", float, 2), "sl_line_buf": ("gb_sl_line_buf_usd", float, 2),
+    "be_usd": ("gb_be_trigger_usd", float, 2), "be_plus": ("gb_be_plus_usd", float, 2),
+    "tp_usd": ("gb_tp_usd", float, 2), "tp1_usd": ("gb_tp1_usd", float, 2), "tp2_usd": ("gb_tp2_usd", float, 2), "tp3_usd": ("gb_tp3_usd", float, 2),
+    "tp1_pct": ("gb_tp1_pct", float, 0), "tp2_pct": ("gb_tp2_pct", float, 0),
+}
+GB_MC_MAX_RUNS = 1000
+GB_MC_MIN_RELIABLE_TRADES = 5
+GB_MC_TEST_FRACTION = 0.3
+GB_MC_MAX_CANDLES = 80_000
+GB_MC_TIME_BUDGET = 70
+_GB_MC_ZERO_OK = ("sl_usd", "sl_line_buf", "be_usd", "be_plus", "tp_usd", "tp1_usd", "tp2_usd", "tp3_usd")
+
+
+def _gb_mc_compute(candles, cfg, combos, base_p, start_i, exclude_top_n, deadline):
+    ts, h, l, c = candles[0], candles[2], candles[3], candles[4]
+    n = len(c)
+    split_ts = ts[start_i + int((n - start_i) * (1 - GB_MC_TEST_FRACTION))]
+    sig_cache = {}
+
+    def run_one(over):
+        p = dict(base_p, **over)
+        key = (p["ema"], p["width"])
+        if key not in sig_cache:   # Signale haengen nur von EMA und Blockbreite ab, nicht von SL/TP
+            if p["instant"]:
+                sig_cache[key] = gb_signals_instant(h, l, c, p)
+            else:
+                b_, s_, e_ = gb_signals(c, p)
+                sig_cache[key] = (b_, s_, None, [(_gb_line(e_, i, "long" if b_[i] else "short", p) if (b_[i] or s_[i]) else None) for i in range(n)])
+        buy, sell, px, lines = sig_cache[key]
+        trades = _gb_simulate(candles, cfg, buy, sell, start_i, p, px, lines)
+        st = summarize_backtest_trades(trades, exclude_top_n)
+        tr = summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) < split_ts], exclude_top_n)
+        te = summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) >= split_ts], exclude_top_n)
+        row = {GB_MC_PARAMS[k][0]: p[k] for k in GB_MC_PARAMS}
+        row.update({"trades": st["trades"], "win_rate_pct": st["win_rate_pct"], "total_pnl_usd": st["total_pnl_usd"],
+                    "total_pnl_excl_top_n_usd": st["total_pnl_excl_top_n_usd"], "max_drawdown_usd": st["max_drawdown_usd"],
+                    "pnl_train": tr["total_pnl_usd"], "pnl_test": te["total_pnl_usd"], "trades_test": te["trades"]})
+        return row
+
+    out = []
+    for over in combos:
+        if time.time() > deadline:
+            break
+        out.append(run_one(over))
+        if len(sig_cache) > 40:
+            sig_cache.clear()
+    return out, run_one({})
+
+
+def _gb_mc_valid(eff):
+    if eff["tp_mode"] == "partial":
+        return (eff["tp1_usd"] > 0 and (eff["tp2_usd"] == 0 or eff["tp2_usd"] > eff["tp1_usd"])
+                and (eff["tp3_usd"] == 0 or eff["tp3_usd"] > max(eff["tp1_usd"], eff["tp2_usd"])))
+    return True
+
+
+async def run_gb_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed=None, max_dd_usd=0.0):
+    """vary: {'ema': (3, 12), 'width': (1, 4), ...}. Passt der ganze Raum (ganze Zahlen / Schritt 10^-Nachkommastellen) in 'runs',
+    wird JEDE Kombination getestet (Raster), sonst zufaellig gezogen. Die aktuellen Einstellungen laufen IMMER als Referenz mit.
+    Training (erste 70 %) / Test (letzte 30 %): 'robust' = in beiden im Plus."""
+    base_p = _gb_params(cfg)
+    resolution = cfg.get("gb_resolution", "5m")
+    if not vary:
+        return {"error": "Bitte mindestens einen Wert zum Variieren auswählen."}
+    ranges = {}
+    try:
+        for k, (a, b) in vary.items():
+            if k not in GB_MC_PARAMS:
+                return {"error": f"Unbekannter Wert '{k}'."}
+            typ = GB_MC_PARAMS[k][1]
+            lo, hi = sorted((typ(a), typ(b)))
+            if (k in _GB_MC_ZERO_OK and lo < 0) or (k not in _GB_MC_ZERO_OK and lo <= 0):
+                return {"error": "Alle Bereiche müssen größer als 0 sein (SL, TP, Break-Even und Abstände dürfen 0 sein)."}
+            ranges[k] = (lo, hi)
+    except (TypeError, ValueError):
+        return {"error": "Ungültige Bereiche für die Parameter."}
+    if base_p["tp_mode"] != "partial" and any(k in ranges for k in ("tp1_usd", "tp2_usd", "tp3_usd", "tp1_pct", "tp2_pct")):
+        return {"error": "TP1/TP2/TP3 wirken nur bei „Teil-TPs“. Bitte oben umstellen (oder die Haken entfernen)."}
+    if base_p["tp_mode"] == "zones" and "tp_usd" in ranges:
+        return {"error": "Der einzelne Take-Profit wirkt im Modus „Zonen“ nicht."}
+    if base_p["tp_mode"] == "partial" and "tp_usd" in ranges:
+        return {"error": "Der einzelne Take-Profit wirkt im Modus „Teil-TPs“ nicht - bitte stattdessen TP1/TP2/TP3 variieren."}
+    if "sl_line_buf" in ranges and not base_p["sl_line"]:
+        return {"error": "„Abstand zur Linie“ wirkt nur, wenn oben „SL an der Trigger-Linie“ auf An steht."}
+    max_candles = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    if resolution in SUB_MINUTE_RESOLUTIONS:
+        max_candles = min(max_candles, 5000)
+    p_max = dict(base_p, **{k: ranges[k][1] for k in ranges if k in base_p})
+    candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
+    if err:
+        return {"error": err}
+    n = len(candles[4]) if candles else 0
+    note = ""
+    if n > GB_MC_MAX_CANDLES:
+        candles = tuple(x[-GB_MC_MAX_CANDLES:] for x in candles)
+        note = f"Hinweis: aus Speichergründen wurden nur die jüngsten {GB_MC_MAX_CANDLES} von {n} Kerzen getestet."
+        n = GB_MC_MAX_CANDLES
+    ts = candles[0]
+    start_i = _gb_warm(p_max)
+    if n < start_i + 300:
+        return {"error": f"Zu wenig Kerzen: {n} erhalten, die EMA braucht ~{start_i} Kerzen Einlaufzeit, danach sollten noch mind. 300 zum Testen übrig sein. Mehr Tage wählen."}
+    runs = max(1, min(GB_MC_MAX_RUNS, int(runs)))
+    keys = sorted(ranges)
+    axes = {}
+    space = 1
+    for k in keys:
+        lo, hi = ranges[k]
+        typ, dec = GB_MC_PARAMS[k][1], GB_MC_PARAMS[k][2]
+        if typ is int:
+            vals = list(range(lo, hi + 1))
+        else:
+            step = 10 ** -dec
+            vals = [round(lo + i * step, dec) for i in range(int(round((hi - lo) / step)) + 1)] if dec > 0 else [float(x) for x in range(int(lo), int(hi) + 1)]
+        axes[k] = vals
+        space *= len(vals)
+    base_key = tuple(base_p[k] for k in keys)
+    combos = []
+    if space <= runs + 1:
+        for tup in itertools.product(*(axes[k] for k in keys)):
+            if tup != base_key and _gb_mc_valid(dict(base_p, **dict(zip(keys, tup)))):
+                combos.append(dict(zip(keys, tup)))
+        note = (f"Raster: alle {space} Kombinationen werden getestet. " + note).strip()
+    else:
+        rng = random.Random(seed)
+        seen = {base_key}
+        for _ in range(runs * 30):
+            if len(combos) >= runs:
+                break
+            over = {k: rng.choice(axes[k]) for k in keys}
+            key = tuple(over[k] for k in keys)
+            if key not in seen and _gb_mc_valid(dict(base_p, **over)):
+                seen.add(key)
+                combos.append(over)
+        note = (f"Zufall: {len(combos)} von {space} möglichen Kombinationen gezogen (mehr Durchläufe = dichter). " + note).strip()
+    deadline = time.time() + GB_MC_TIME_BUDGET
+    results, baseline = await asyncio.to_thread(_gb_mc_compute, candles, cfg, combos, base_p, start_i, exclude_top_n, deadline)
+    reliable = [r for r in results if r["trades"] >= GB_MC_MIN_RELIABLE_TRADES]
+    robust = [r for r in reliable if r["pnl_train"] > 0 and r["pnl_test"] > 0 and r["trades_test"] >= 3]
+    best = sorted(results, key=lambda r: (r["trades"] >= GB_MC_MIN_RELIABLE_TRADES, r["total_pnl_usd"]), reverse=True)
+    robust_sorted = sorted(robust, key=lambda r: r["pnl_test"], reverse=True)
+    worst = sorted(results, key=lambda r: r["total_pnl_usd"])
+    lowdd = []
+    for r in reliable:
+        dd = abs(r["max_drawdown_usd"] or 0)
+        if r["total_pnl_usd"] <= 0 or (max_dd_usd > 0 and dd > max_dd_usd):
+            continue
+        lowdd.append(dict(r, pnl_dd_ratio=round(r["total_pnl_usd"] / dd, 2) if dd > 0 else 999.0))
+    lowdd.sort(key=lambda r: (r["pnl_dd_ratio"], r["pnl_test"]), reverse=True)
+    pnls = sorted(r["total_pnl_usd"] for r in reliable)
+    usable_days = (ts[-1] - ts[start_i]) / 86_400_000
+    if len(results) < len(combos):
+        note += f" Zeitlimit erreicht: nur {len(results)} von {len(combos)} Kombinationen geschafft - Zeitraum verkürzen."
+    return {
+        "symbol": symbol, "resolution": resolution, "exit_mode": base_p["exit_mode"],
+        "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1), "usable_days": round(usable_days, 1),
+        "candles_processed": n, "min_reliable_trades": GB_MC_MIN_RELIABLE_TRADES,
+        "combos_tested": len(results), "combos_requested": len(combos), "test_fraction_pct": int(GB_MC_TEST_FRACTION * 100),
+        "varied": [GB_MC_PARAMS[k][0] for k in GB_MC_PARAMS if k in ranges], "note": note,
+        "baseline": baseline,
+        "profitable_pct": round(sum(1 for x in pnls if x > 0) / len(pnls) * 100, 1) if pnls else 0,
+        "median_pnl_usd": round(pnls[len(pnls) // 2], 2) if pnls else 0,
+        "robust_count": len(robust), "lowdd_count": len(lowdd), "max_dd_limit": max_dd_usd,
+        "lowdd_results": lowdd[:30], "robust_results": robust_sorted[:30], "results": best[:30], "worst_results": worst[:20],
     }
 
 
