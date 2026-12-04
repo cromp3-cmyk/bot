@@ -59,7 +59,8 @@ def _gb_params(cfg):
     mode = cfg.get("gb_direction_mode", "both")
     return {
         "ema": max(1, min(500, int(_fl(cfg, "gb_ema_len", 9)))),
-        "only_flip": bool(cfg.get("gb_only_flip", True)),
+        # "Immer im Trade": jedes Kreuzen zaehlt als Signal (sonst bliebe man nach einem SL-Wechsel gegen den Trend stehen, weil gleiche Signale unterdrueckt werden)
+        "only_flip": bool(cfg.get("gb_only_flip", True)) and cfg.get("gb_always_in", "off") not in ("sl", "all"),
         "instant": bool(cfg.get("gb_instant", True)),
         "fine": max(-2, min(2, int(_fl(cfg, "gb_fine_shift", 0)))),
         "width": max(0.1, min(5.0, _fl(cfg, "gb_width", 1.0))),
@@ -71,6 +72,7 @@ def _gb_params(cfg):
         "tp1_pct": max(1.0, min(100.0, _fl(cfg, "gb_tp1_pct", 33))), "tp2_pct": max(1.0, min(100.0, _fl(cfg, "gb_tp2_pct", 33))),
         "be_usd": max(0.0, _fl(cfg, "gb_be_trigger_usd", 0.0)),
         "be_plus": max(0.0, _fl(cfg, "gb_be_plus_usd", 0.0)),
+        "always": cfg.get("gb_always_in", "off") if cfg.get("gb_always_in", "off") in ("off", "sl", "all") else "off",
         "sl_line": bool(cfg.get("gb_sl_line", False)), "sl_line_buf": max(0.0, _fl(cfg, "gb_sl_line_buf_usd", 0.0)),
         "be": bool(cfg.get("gb_be_after_tp1", True)), "sl_to_tp1": bool(cfg.get("gb_sl_to_tp1_on_tp2", True)),
     }
@@ -291,6 +293,26 @@ def _set_levels(st, cfg, target, price, line=None):
     st["gb_runner"] = p["tp_mode"] == "zones"
 
 
+async def _gb_reenter(symbol, closed_dir, price, kind):
+    """"Immer im Trade": nach einem Ausstieg ueber SL/Break-Even (kind="sl") bzw. TP (kind="tp") sofort in die Gegenrichtung einsteigen."""
+    b = BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    p = _gb_params(cfg)
+    if p["always"] == "off" or (p["always"] == "sl" and kind != "sl") or not cfg.get("bot_active") or st["position"] is not None:
+        return False
+    opp = "short" if closed_dir == "long" else "long"
+    if not _allowed(opp, p):
+        return False
+    debug_log(f"⚡ [{symbol}] Green Block immer im Trade: {closed_dir.upper()} beendet -> sofort {opp.upper()} @ {price}")
+    await execute_entry(symbol, opp, price, is_add_on=False)
+    if st["position"] is not None:
+        _gb_reset_state(st)
+        _set_levels(st, cfg, opp, price)
+        st["gb_sl_cooldown_until"] = 0.0
+        return True
+    return False
+
+
 async def check_gb_sl_tp(symbol, price):
     b = BOTS[symbol]
     st, cfg = b["state"], b["config"]
@@ -308,6 +330,7 @@ async def check_gb_sl_tp(symbol, price):
             if not prot:
                 st["gb_sl_cooldown_until"] = time.time() + cfg.get("gb_sl_cooldown_seconds", 30)
             _gb_reset_state(st)
+            await _gb_reenter(symbol, pos, price, "sl")
         return
     if p["be_usd"] > 0 and not st.get("gb_be") and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
         entry_, size_ = st["avg_entry_price"], st["total_coin_size"]
@@ -328,6 +351,7 @@ async def check_gb_sl_tp(symbol, price):
                 await execute_exit(symbol, price, f"TP{done + 1}")
                 if st["position"] is None:
                     _gb_reset_state(st)
+                    await _gb_reenter(symbol, pos, price, "tp")
                 return
             if not await execute_partial_exit(symbol, price, pct / 100.0, f"TP{done + 1}"):
                 return
@@ -347,6 +371,7 @@ async def check_gb_sl_tp(symbol, price):
         await execute_exit(symbol, price, "TP")
         if st["position"] is None:
             _gb_reset_state(st)
+            await _gb_reenter(symbol, pos, price, "tp")
 
 
 async def check_gb_signal(symbol, buy_i, sell_i, price, line=None):
@@ -501,7 +526,10 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
                 prot = position["prot"]
                 _bt_close_trade(trades, d, e, sl, position["size"], i, position["entry_i"], "SL-TP1" if prot == "tp1" else "BREAKEVEN" if prot else "SL", ts=ts)
                 position = None
-                if not prot:
+                opp = "short" if d == "long" else "long"
+                if p["always"] in ("sl", "all") and _allowed(opp, p):
+                    position = open_pos(opp, sl, i)
+                elif not prot:
                     cool_until = ts[i] + cooldown_ms
             elif position["tps"]:
                 lad = position["tps"]
@@ -513,6 +541,9 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
                     if (k == len(lad) - 1 and p["tp_mode"] != "zones") or pct >= 99.5:
                         _bt_close_trade(trades, d, e, px, position["size"], i, position["entry_i"], f"TP{k + 1}", ts=ts)
                         position = None
+                        opp = "short" if d == "long" else "long"
+                        if p["always"] == "all" and _allowed(opp, p):
+                            position = open_pos(opp, px, i)
                         break
                     cs = position["size"] * pct / 100.0
                     _bt_close_trade(trades, d, e, px, cs, i, position["entry_i"], f"TP{k + 1}", ts=ts)
@@ -525,7 +556,10 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
             elif tp is not None and ((d == "long" and h[i] >= tp) or (d == "short" and l[i] <= tp)):
                 _bt_close_trade(trades, d, e, tp, position["size"], i, position["entry_i"], "TP", ts=ts)
                 position = None
-            if position is not None and p["be_usd"] > 0 and not position["prot"]:
+                opp = "short" if d == "long" else "long"
+                if p["always"] == "all" and _allowed(opp, p):
+                    position = open_pos(opp, tp, i)
+            if position is not None and position["entry_i"] < i and p["be_usd"] > 0 and not position["prot"]:
                 move = p["be_usd"] / position["size"]
                 if (d == "long" and h[i] - position["entry"] >= move) or (d == "short" and position["entry"] - l[i] >= move):
                     position["sl"], position["prot"] = _gb_be_px(d, position["entry"], position["size"], p), "be"
