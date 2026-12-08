@@ -1,6 +1,9 @@
 """
 greenblock.py - eigene Strategie "Green Block EMA" (entry_mode "green_block", Config-Praefix gb_*).
 
+Block-Stufe waehlbar (gb_level): "green" = Einheit/10, "yellow" = Einheit/100; Gelb handelt NUR im Wechsel-Modus
+(kein TP), mit optionalem festem $-SL und "SL auf Einstieg ab X $ Gewinn" (gb_be_trigger_usd).
+
 Nachbau des Pine-Indikators "Green Block EMA Signale": Der Kurs ist von gruenen Bloecken umgeben (Stufen im Abstand von
 einer "Einheit" = 10^(floor(log10(Preis)) + Feinheit) / 10; je Einheit zwei Bloecke bei 0,2 und 0,8). Eine EMA (Standard 9) erzeugt
 das Signal, sobald sie die OBERE Linie eines Blocks von unten nach oben kreuzt (BUY) bzw. die UNTERE Linie eines Blocks von oben
@@ -57,7 +60,10 @@ def _fl(cfg, key, default):
 def _gb_params(cfg):
     em = cfg.get("gb_exit_mode", "flip")
     mode = cfg.get("gb_direction_mode", "both")
-    return {
+    yellow = cfg.get("gb_level", "green") == "yellow"
+    p = {
+        # Block-Stufe: gruen = Preis-Zehnerpotenz / 10, gelb = / 100 (10x feiner)
+        "level": "yellow" if yellow else "green", "div": 100.0 if yellow else 10.0,
         "ema": max(1, min(500, int(_fl(cfg, "gb_ema_len", 9)))),
         # "Immer im Trade": jedes Kreuzen zaehlt als Signal (sonst bliebe man nach einem SL-Wechsel gegen den Trend stehen, weil gleiche Signale unterdrueckt werden)
         "only_flip": bool(cfg.get("gb_only_flip", True)) and cfg.get("gb_always_in", "off") not in ("sl", "all"),
@@ -76,6 +82,11 @@ def _gb_params(cfg):
         "sl_line": bool(cfg.get("gb_sl_line", False)), "sl_line_buf": max(0.0, _fl(cfg, "gb_sl_line_buf_usd", 0.0)),
         "be": bool(cfg.get("gb_be_after_tp1", True)), "sl_to_tp1": bool(cfg.get("gb_sl_to_tp1_on_tp2", True)),
     }
+    if yellow:
+        # Gelb: NUR Wechsel-Modus (Gegensignal dreht die Position), keine TPs. Erlaubt bleiben fester $-SL und
+        # "SL auf Einstieg ab X $ Gewinn" (gb_be_trigger_usd, optional mit Aufschlag gb_be_plus_usd).
+        p.update({"exit_mode": "flip", "tp_mode": "single", "tp_usd": 0.0})
+    return p
 
 
 def _gb_warm(p):
@@ -95,13 +106,13 @@ def _ema(vals, n):
     return out
 
 
-def _unit(price, fine):
-    return math.pow(10, math.floor(math.log10(price)) + fine) / 10.0
+def _unit(price, fine, div=10.0):
+    return math.pow(10, math.floor(math.log10(price)) + fine) / div
 
 
 def _cross(prev, e, p):
     """Kreuzt die EMA (prev -> e) die obere Linie eines Blocks nach oben (up) bzw. die untere Linie nach unten (down)?"""
-    unit = _unit(prev, p["fine"])
+    unit = _unit(prev, p["fine"], p["div"])
     half = 0.02 * unit * p["width"]
     up = down = False
     for off in (0.2, 0.8):
@@ -119,7 +130,7 @@ def _gb_line(ema, i, direction, p):
     if i < 1:
         return None
     prev, e = ema[i - 1], ema[i]
-    unit = _unit(prev, p["fine"])
+    unit = _unit(prev, p["fine"], p["div"])
     half = 0.02 * unit * p["width"]
     if direction == "long":
         c = [(math.ceil((e - half) / unit - off) - 1 + off) * unit + half for off in (0.2, 0.8)]
@@ -178,7 +189,7 @@ def gb_signals_instant(h, l, c, p):
         s = down and (not p["only_flip"] or direction != -1)
         if not (b or s):
             continue
-        unit = _unit(prev, p["fine"])
+        unit = _unit(prev, p["fine"], p["div"])
         half = 0.02 * unit * p["width"]
         e = e_hi if b else e_lo
         if b:
@@ -220,17 +231,17 @@ def _gb_levels(direction, entry, size, p, line=None):
     return sl, tp
 
 
-def _gb_zone_centers(price, fine):
+def _gb_zone_centers(price, fine, div=10.0):
     """Mitten der gruenen Bloecke (Stufen bei 0,2 und 0,8 je Einheit) rund um den Preis, aufsteigend."""
-    unit = _unit(price, fine)
+    unit = _unit(price, fine, div)
     k0 = math.floor(price / unit)
     return sorted((k0 + k + off) * unit for k in range(-3, 5) for off in (0.2, 0.8))
 
 
-def _gb_zone_targets(direction, entry, fine):
+def _gb_zone_targets(direction, entry, fine, div=10.0):
     """Zonen-Ziele: TP1 = Mitte der naechsten Luecke zwischen zwei Zonen in Handelsrichtung (vor dem Preis), TP2 = Mitte der Luecke danach.
     -> (tp1, tp2)."""
-    z = _gb_zone_centers(entry, fine)
+    z = _gb_zone_centers(entry, fine, div)
     mids = [(z[i] + z[i + 1]) / 2.0 for i in range(len(z) - 1)]
     if direction == "long":
         ahead = [m for m in mids if m > entry]
@@ -245,7 +256,7 @@ def _gb_ladder(direction, entry, size, p):
     if p["tp_mode"] == "zones":
         if not size or size <= 0:
             return []
-        t1, t2 = _gb_zone_targets(direction, entry, p["fine"])
+        t1, t2 = _gb_zone_targets(direction, entry, p["fine"], p["div"])
         return [(t1, p["tp1_pct"]), (t2, p["tp2_pct"])]   # beide Teilverkaeufe; der Rest laeuft mit SL auf TP1 bis Gegensignal/SL
     if p["tp_mode"] != "partial" or not size or size <= 0:
         return []
@@ -474,7 +485,7 @@ async def gb_poll_loop(symbol):
                     buy, sell, ema = await asyncio.to_thread(gb_signals, closed_c, p)
                     if due_heartbeat:
                         last_heartbeat = now
-                        debug_log(f"💓 [{symbol}] Green Block aktiv: {resolution}, EMA {p['ema']}, Ausstieg={p['exit_mode']}, "
+                        debug_log(f"💓 [{symbol}] Green Block aktiv ({'GELB' if p['level'] == 'yellow' else 'GRÜN'}): {resolution}, EMA {p['ema']}, Ausstieg={p['exit_mode']}, "
                                   f"SL=${p['sl_usd']} TP=${p['tp_usd']} BE=${p['be_usd']}, Preis={closed_c[-1]}, EMA={round(ema[-1], 6)}")
                     if last_processed_ts is None:
                         new_indices, first_run = [len(closed_ts) - 1], True
@@ -608,7 +619,7 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
         "symbol": symbol, "entry_mode": "green_block", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round(usable_days, 1),
         "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
-        "note": f"Signal: {'sofort (Naeherung ueber Hoch/Tief der Kerze)' if p['instant'] else 'bei Kerzenschluss'}; Ausstieg: {p['exit_mode']}; die ersten {warm} Kerzen dienen nur dem Einlaufen der EMA.",
+        "note": f"Stufe: {'gelb (nur Wechsel)' if p['level'] == 'yellow' else 'grün'}; Signal: {'sofort (Naeherung ueber Hoch/Tief der Kerze)' if p['instant'] else 'bei Kerzenschluss'}; Ausstieg: {p['exit_mode']}; die ersten {warm} Kerzen dienen nur dem Einlaufen der EMA.",
         "signals_buy": sum(buy[warm:]), "signals_sell": sum(sell[warm:]),
         "stats": stats,
         "stats_long": summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
@@ -816,7 +827,7 @@ def gb_chart_payload(ts, o, h, l, c, cfg, max_bars=1000):
     boxes = []
     last = c[n - 1]
     if last > 0:
-        unit = _unit(last, p["fine"])
+        unit = _unit(last, p["fine"], p["div"])
         half = 0.02 * unit * p["width"]
         kc = math.floor(last / unit)
         max_dst = last * GB_CHART_RANGE_PCT / 100.0
