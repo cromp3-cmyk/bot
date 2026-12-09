@@ -1,6 +1,7 @@
 """
 greenblock.py - eigene Strategie "Green Block EMA" (entry_mode "green_block", Config-Praefix gb_*).
 
+Optional Wellenanker-Filter (gb_wf_*): Welle ueber 0 -> nur Short erlaubt, unter 0 -> nur Long, sonst kein Trade.
 Block-Stufe waehlbar (gb_level): "green" = Einheit/10, "yellow" = Einheit/100; Gelb handelt NUR im Wechsel-Modus
 (kein TP), mit optionalem festem $-SL und "SL auf Einstieg ab X $ Gewinn" (gb_be_trigger_usd).
 
@@ -65,6 +66,11 @@ def _gb_params(cfg):
         # Block-Stufe: gruen = Preis-Zehnerpotenz / 10, gelb = / 100 (10x feiner)
         "level": "yellow" if yellow else "green", "div": 100.0 if yellow else 10.0,
         "invert": bool(cfg.get("gb_invert", False)),   # Signal umdrehen: BUY -> SHORT, SELL -> LONG
+        # Wellenanker-Filter: Welle ueber 0 -> nur SHORT erlaubt, unter 0 -> nur LONG erlaubt, sonst kein Trade
+        "wf_on": bool(cfg.get("gb_wf_on", False)), "wf_tf": str(cfg.get("gb_wf_tf", "") or ""),
+        "wf_line": "wt1" if cfg.get("gb_wf_line", "wt2") == "wt1" else "wt2",
+        "wf_n1": max(1, min(100, int(_fl(cfg, "gb_wf_n1", 10)))), "wf_n2": max(1, min(200, int(_fl(cfg, "gb_wf_n2", 21)))),
+        "wf_sig": max(1, min(50, int(_fl(cfg, "gb_wf_sig", 4)))), "wf_scale": max(0.1, min(5.0, _fl(cfg, "gb_wf_scale", 1.35))),
         "ema": max(1, min(500, int(_fl(cfg, "gb_ema_len", 9)))),
         # "Immer im Trade": jedes Kreuzen zaehlt als Signal (sonst bliebe man nach einem SL-Wechsel gegen den Trend stehen, weil gleiche Signale unterdrueckt werden)
         "only_flip": bool(cfg.get("gb_only_flip", True)) and cfg.get("gb_always_in", "off") not in ("sl", "all"),
@@ -109,6 +115,96 @@ def _ema(vals, n):
 
 def _unit(price, fine, div=10.0):
     return math.pow(10, math.floor(math.log10(price)) + fine) / div
+
+
+WF_RES_OK = ("1m", "3m", "5m", "15m", "30m", "1h", "4h")
+
+
+def _wf_res(p, resolution):
+    """Zeitrahmen des Wellenankers: eigener Wert, sonst der der Strategie (Sekunden-Zeitrahmen -> 1m)."""
+    if p["wf_tf"] in WF_RES_OK:
+        return p["wf_tf"]
+    return "1m" if resolution in SUB_MINUTE_RESOLUTIONS else resolution
+
+
+def _wf_warm(p):
+    return p["wf_n1"] * 2 + p["wf_n2"] * 3 + p["wf_sig"] + 5
+
+
+def _wt_series(c, p):
+    """WaveTrend wie im Wellenanker (LazyBear): esa = EMA(Preis, n1), d = EMA(|Preis-esa|, n1), ci = (Preis-esa)/(0,015*d),
+    wt1 = EMA(ci, n2) * Skalierung, wt2 = SMA(wt1, Signal). Gibt die gewaehlte Linie (wf_line) je Kerze zurueck."""
+    n = len(c)
+    esa = _ema(c, p["wf_n1"])
+    d = _ema([abs(c[i] - esa[i]) for i in range(n)], p["wf_n1"])
+    ci = [(c[i] - esa[i]) / (0.015 * d[i]) if d[i] > 0 else 0.0 for i in range(n)]
+    wt1 = [v * p["wf_scale"] for v in _ema(ci, p["wf_n2"])]
+    if p["wf_line"] == "wt1":
+        return wt1
+    out, run, sig = [], 0.0, p["wf_sig"]
+    for i in range(n):
+        run += wt1[i]
+        if i >= sig:
+            run -= wt1[i - sig]
+        out.append(run / min(i + 1, sig))
+    return out
+
+
+def _wf_dir_ok(direction, v):
+    """Ueber Null nur Short, unter Null nur Long; ohne Wert (oder genau 0) kein Trade."""
+    if v is None:
+        return False
+    return (direction == "short" and v > 0) or (direction == "long" and v < 0)
+
+
+def _wf_ok(direction, st, p):
+    return (not p["wf_on"]) or _wf_dir_ok(direction, st.get("gb_wf_val"))
+
+
+async def _gb_wf_refresh(symbol, st, cfg, p, resolution):
+    """Live: Wellenanker-Wert der letzten ABGESCHLOSSENEN Kerze holen (gedrosselt) und in st["gb_wf_val"] ablegen."""
+    now = time.time()
+    if now < st.get("gb_wf_next", 0.0):
+        return
+    wres = _wf_res(p, resolution)
+    st["gb_wf_next"] = now + max(5.0, min(30.0, _res_seconds(wres) / 6.0))
+    data = await fetch_candles_binance_multi(symbol, wres, count_back=max(300, _wf_warm(p) * 4), market_type=cfg.get("binance_market_type", "spot"))
+    if not data:
+        return
+    ts, closes = data[0][:-1], data[4][:-1]      # laufende Kerze nie auswerten
+    if len(closes) < _wf_warm(p) + 2:
+        return
+    if (now * 1000 - ts[-1]) / 1000 > 3 * _res_seconds(wres) + 300:
+        if st.get("gb_wf_val") is not None:
+            debug_log(f"⚠️ [{symbol}] Green Block: Wellenanker-Kerzen veraltet ({wres}) - Filter sperrt bis neue Daten da sind.")
+        st["gb_wf_val"] = None
+        return
+    vals = await asyncio.to_thread(_wt_series, closes, p)
+    st["gb_wf_val"], st["gb_wf_ts"] = vals[-1], ts[-1]
+
+
+async def _gb_wf_values(symbol, cfg, candles, p, resolution, days, max_candles):
+    """Backtest: je Strategie-Kerze der Wellenanker-Wert der letzten zu Kerzenbeginn schon ABGESCHLOSSENEN Wellenanker-Kerze
+    (kein Vorgriff). -> (liste, fehler)."""
+    ts = candles[0]
+    wres = _wf_res(p, resolution)
+    if wres == resolution:
+        wc = candles
+    else:
+        wc, err = await _fetch_cached_mo7_backtest_candles(symbol, wres, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
+        if err:
+            return None, f"Wellenanker-Kerzen ({wres}): {err}"
+    wts, wcl = wc[0], wc[4]
+    if len(wcl) < _wf_warm(p) + 2:
+        return None, f"Zu wenig Kerzen für den Wellenanker-Filter ({wres})."
+    vals = await asyncio.to_thread(_wt_series, wcl, p)
+    wms, warm = _res_seconds(wres) * 1000, _wf_warm(p)
+    out, j = [None] * len(ts), -1
+    for i, t in enumerate(ts):
+        while j + 1 < len(wts) and wts[j + 1] + wms <= t:
+            j += 1
+        out[i] = vals[j] if j >= warm else None
+    return out, None
 
 
 def _cross(prev, e, p):
@@ -313,7 +409,7 @@ async def _gb_reenter(symbol, closed_dir, price, kind):
     if p["always"] == "off" or (p["always"] == "sl" and kind != "sl") or not cfg.get("bot_active") or st["position"] is not None:
         return False
     opp = "short" if closed_dir == "long" else "long"
-    if not _allowed(opp, p):
+    if not _allowed(opp, p) or not _wf_ok(opp, st, p):
         return False
     debug_log(f"⚡ [{symbol}] Green Block immer im Trade: {closed_dir.upper()} beendet -> sofort {opp.upper()} @ {price}")
     await execute_entry(symbol, opp, price, is_add_on=False)
@@ -403,6 +499,10 @@ async def check_gb_signal(symbol, buy_i, sell_i, price, line=None):
     if pos is None:
         if not _allowed(tri, p) or time.time() < st.get("gb_sl_cooldown_until", 0.0):
             return
+        if not _wf_ok(tri, st, p):
+            wv = st.get("gb_wf_val")
+            debug_log(f"⛔ [{symbol}] Green Block Wellenanker-Filter: {sig_lbl}-Signal ({tri.upper()}) nicht erlaubt - Wellenanker {round(wv, 2) if wv is not None else 'n/a'} (über 0 nur Short, unter 0 nur Long)")
+            return
         debug_log(f"📡 [{symbol}] Green Block Einstieg: {sig_lbl}-Signal{' (invertiert)' if p['invert'] else ''} -> {tri.upper()} @ {price}")
         await execute_entry(symbol, tri, price, is_add_on=False)
         if st["position"] is not None:
@@ -411,13 +511,13 @@ async def check_gb_signal(symbol, buy_i, sell_i, price, line=None):
         return
     if tri == pos or p["exit_mode"] == "sltp_only":
         return
-    if _allowed(tri, p):
+    if _allowed(tri, p) and _wf_ok(tri, st, p):
         debug_log(f"🔄 [{symbol}] Green Block Flip: {pos.upper()} -> {tri.upper()} @ {price}")
         if await execute_reverse(symbol, price, "GB-FLIP", size_multiplier=1.0):
             _gb_reset_state(st)
             _set_levels(st, cfg, tri, price, line)
     else:
-        debug_log(f"🚪 [{symbol}] Green Block Gegensignal (Richtung gesperrt): {pos.upper()} schließen @ {price}")
+        debug_log(f"🚪 [{symbol}] Green Block Gegensignal (Richtung bzw. Wellenanker-Filter gesperrt): {pos.upper()} schließen @ {price}")
         await execute_exit(symbol, price, "GB-EXIT-DIR")
         if st["position"] is None:
             _gb_reset_state(st)
@@ -440,6 +540,8 @@ async def gb_poll_loop(symbol):
                 min_needed = _gb_warm(p) + 2
                 needed_bars = min(1000, max(300, p["ema"] * 6, min_needed * 2))
                 st = b["state"]
+                if p["wf_on"]:
+                    await _gb_wf_refresh(symbol, st, cfg, p, resolution)
                 closed_ts = None
                 _need_fetch = True
                 if resolution in SUB_MINUTE_RESOLUTIONS:
@@ -491,7 +593,8 @@ async def gb_poll_loop(symbol):
                     if due_heartbeat:
                         last_heartbeat = now
                         debug_log(f"💓 [{symbol}] Green Block aktiv ({'GELB' if p['level'] == 'yellow' else 'GRÜN'}): {resolution}, EMA {p['ema']}, Ausstieg={p['exit_mode']}, "
-                                  f"SL=${p['sl_usd']} TP=${p['tp_usd']} BE=${p['be_usd']}, Preis={closed_c[-1]}, EMA={round(ema[-1], 6)}")
+                                  f"SL=${p['sl_usd']} TP=${p['tp_usd']} BE=${p['be_usd']}, Preis={closed_c[-1]}, EMA={round(ema[-1], 6)}"
+                                  + (f", Wellenanker({p['wf_line']})={round(st['gb_wf_val'], 2) if st.get('gb_wf_val') is not None else 'n/a'}" if p["wf_on"] else ""))
                     if last_processed_ts is None:
                         new_indices, first_run = [len(closed_ts) - 1], True
                     else:
@@ -520,7 +623,7 @@ async def gb_poll_loop(symbol):
 # ============================================================================
 # BACKTEST
 # ============================================================================
-def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None):
+def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None, wf=None):
     """Backtest-Gegenstueck zu check_gb_signal / check_gb_sl_tp: Einstieg/Flip zum Schlusskurs der Signalkerze, SL/TP ab der
     naechsten Kerze ueber Hoch/Tief (SL gewinnt bei Gleichzeitigkeit), Cooldown nach SL."""
     ts, h, l, c = candles[0], candles[2], candles[3], candles[4]
@@ -528,6 +631,9 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
     margin, leverage = cfg["margin"], cfg["leverage"]
     cooldown_ms = cfg.get("gb_sl_cooldown_seconds", 30) * 1000
     position, trades, cool_until = None, [], None
+
+    def allowed(d_, i_):   # Richtungsmodus + Wellenanker-Filter (wf[i] = Wert der zuletzt abgeschlossenen Wellenanker-Kerze)
+        return _allowed(d_, p) and (not p["wf_on"] or (wf is not None and _wf_dir_ok(d_, wf[i_])))
 
     def open_pos(direction, price, i):
         size = (margin * leverage) / price
@@ -543,7 +649,7 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
                 _bt_close_trade(trades, d, e, sl, position["size"], i, position["entry_i"], "SL-TP1" if prot == "tp1" else "BREAKEVEN" if prot else "SL", ts=ts)
                 position = None
                 opp = "short" if d == "long" else "long"
-                if p["always"] in ("sl", "all") and _allowed(opp, p):
+                if p["always"] in ("sl", "all") and allowed(opp, i):
                     position = open_pos(opp, sl, i)
                 elif not prot:
                     cool_until = ts[i] + cooldown_ms
@@ -558,7 +664,7 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
                         _bt_close_trade(trades, d, e, px, position["size"], i, position["entry_i"], f"TP{k + 1}", ts=ts)
                         position = None
                         opp = "short" if d == "long" else "long"
-                        if p["always"] == "all" and _allowed(opp, p):
+                        if p["always"] == "all" and allowed(opp, i):
                             position = open_pos(opp, px, i)
                         break
                     cs = position["size"] * pct / 100.0
@@ -573,7 +679,7 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
                 _bt_close_trade(trades, d, e, tp, position["size"], i, position["entry_i"], "TP", ts=ts)
                 position = None
                 opp = "short" if d == "long" else "long"
-                if p["always"] == "all" and _allowed(opp, p):
+                if p["always"] == "all" and allowed(opp, i):
                     position = open_pos(opp, tp, i)
             if position is not None and position["entry_i"] < i and p["be_usd"] > 0 and not position["prot"]:
                 move = p["be_usd"] / position["size"]
@@ -586,13 +692,13 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
             tri = "short" if tri == "long" else "long"
         price = entry_px[i] if (entry_px is not None and entry_px[i] is not None) else c[i]
         if position is None:
-            if not _allowed(tri, p) or (cool_until is not None and ts[i] < cool_until):
+            if not allowed(tri, i) or (cool_until is not None and ts[i] < cool_until):
                 continue
             position = open_pos(tri, price, i)
             continue
         if tri == position["dir"] or p["exit_mode"] == "sltp_only":
             continue
-        ok = _allowed(tri, p)
+        ok = allowed(tri, i)
         _bt_close_trade(trades, position["dir"], position["entry"], price, position["size"], i, position["entry_i"], "GB-FLIP" if ok else "GB-EXIT-DIR", ts=ts)
         position = open_pos(tri, price, i) if ok else None
     if position is not None:
@@ -613,20 +719,25 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
     if not candles or len(candles[4]) < warm + 50:
         return {"error": f"Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten (mind. ~{warm + 50} nötig)."}
     ts = candles[0]
+    wf = None
+    if p["wf_on"]:
+        wf, werr = await _gb_wf_values(symbol, cfg, candles, p, resolution, days, max_candles)
+        if werr:
+            return {"error": werr}
     if p["instant"]:
         buy, sell, px, lines = await asyncio.to_thread(gb_signals_instant, candles[2], candles[3], candles[4], p)
     else:
         buy, sell, _ema_arr = await asyncio.to_thread(gb_signals, candles[4], p)
         lines = [(_gb_line(_ema_arr, i, "long" if buy[i] else "short", p) if (buy[i] or sell[i]) else None) for i in range(len(buy))]
         px = None
-    trades = _gb_simulate(candles, cfg, buy, sell, warm, p, px, lines)
+    trades = _gb_simulate(candles, cfg, buy, sell, warm, p, px, lines, wf)
     stats = summarize_backtest_trades(trades, exclude_top_n)
     usable_days = (ts[-1] - ts[warm]) / 86_400_000 if warm < len(ts) else 0
     return {
         "symbol": symbol, "entry_mode": "green_block", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round(usable_days, 1),
         "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
-        "note": f"Stufe: {'gelb (nur Wechsel)' if p['level'] == 'yellow' else 'grün'}{'; INVERTIERT (BUY-Signal = Short, SELL-Signal = Long)' if p['invert'] else ''}; Signal: {'sofort (Naeherung ueber Hoch/Tief der Kerze)' if p['instant'] else 'bei Kerzenschluss'}; Ausstieg: {p['exit_mode']}; die ersten {warm} Kerzen dienen nur dem Einlaufen der EMA.",
+        "note": f"Stufe: {'gelb (nur Wechsel)' if p['level'] == 'yellow' else 'grün'}{'; INVERTIERT (BUY-Signal = Short, SELL-Signal = Long)' if p['invert'] else ''}{'; Wellenanker-Filter an (' + p['wf_line'] + ', über 0 nur Short, unter 0 nur Long)' if p['wf_on'] else ''}; Signal: {'sofort (Naeherung ueber Hoch/Tief der Kerze)' if p['instant'] else 'bei Kerzenschluss'}; Ausstieg: {p['exit_mode']}; die ersten {warm} Kerzen dienen nur dem Einlaufen der EMA.",
         "signals_buy": sum(buy[warm:]), "signals_sell": sum(sell[warm:]),
         "stats": stats,
         "stats_long": summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
@@ -653,7 +764,7 @@ GB_MC_TIME_BUDGET = 70
 _GB_MC_ZERO_OK = ("sl_usd", "sl_line_buf", "be_usd", "be_plus", "tp_usd", "tp1_usd", "tp2_usd", "tp3_usd")
 
 
-def _gb_mc_compute(candles, cfg, combos, base_p, start_i, exclude_top_n, deadline):
+def _gb_mc_compute(candles, cfg, combos, base_p, start_i, exclude_top_n, deadline, wf=None):
     ts, h, l, c = candles[0], candles[2], candles[3], candles[4]
     n = len(c)
     split_ts = ts[start_i + int((n - start_i) * (1 - GB_MC_TEST_FRACTION))]
@@ -669,7 +780,7 @@ def _gb_mc_compute(candles, cfg, combos, base_p, start_i, exclude_top_n, deadlin
                 b_, s_, e_ = gb_signals(c, p)
                 sig_cache[key] = (b_, s_, None, [(_gb_line(e_, i, "long" if b_[i] else "short", p) if (b_[i] or s_[i]) else None) for i in range(n)])
         buy, sell, px, lines = sig_cache[key]
-        trades = _gb_simulate(candles, cfg, buy, sell, start_i, p, px, lines)
+        trades = _gb_simulate(candles, cfg, buy, sell, start_i, p, px, lines, wf)
         st = summarize_backtest_trades(trades, exclude_top_n)
         tr = summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) < split_ts], exclude_top_n)
         te = summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) >= split_ts], exclude_top_n)
@@ -774,8 +885,13 @@ async def run_gb_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
                 seen.add(key)
                 combos.append(over)
         note = (f"Zufall: {len(combos)} von {space} möglichen Kombinationen gezogen (mehr Durchläufe = dichter). " + note).strip()
+    wf = None
+    if base_p["wf_on"]:
+        wf, werr = await _gb_wf_values(symbol, cfg, candles, base_p, resolution, days, max_candles)
+        if werr:
+            return {"error": werr}
     deadline = time.time() + GB_MC_TIME_BUDGET
-    results, baseline = await asyncio.to_thread(_gb_mc_compute, candles, cfg, combos, base_p, start_i, exclude_top_n, deadline)
+    results, baseline = await asyncio.to_thread(_gb_mc_compute, candles, cfg, combos, base_p, start_i, exclude_top_n, deadline, wf)
     reliable = [r for r in results if r["trades"] >= GB_MC_MIN_RELIABLE_TRADES]
     robust = [r for r in reliable if r["pnl_train"] > 0 and r["pnl_test"] > 0 and r["trades_test"] >= 3]
     best = sorted(results, key=lambda r: (r["trades"] >= GB_MC_MIN_RELIABLE_TRADES, r["total_pnl_usd"]), reverse=True)
