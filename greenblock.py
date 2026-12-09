@@ -117,7 +117,8 @@ def _unit(price, fine, div=10.0):
     return math.pow(10, math.floor(math.log10(price)) + fine) / div
 
 
-WF_RES_OK = ("1m", "3m", "5m", "15m", "30m", "1h", "4h")
+GB_TF_LIST = ('1m', '3m', '5m', '15m', '30m', '1h', '100m', '110m', '120m', '130m', '140m', '150m', '160m', '170m', '180m', '190m', '200m', '210m', '220m', '230m', '4h')   # Zeiteinheiten fuer den Zeiteinheiten-Test (100-230 Min. in 10er-Schritten, 4h = 240)
+WF_RES_OK = GB_TF_LIST
 
 
 def _wf_res(p, resolution):
@@ -183,6 +184,18 @@ async def _gb_wf_refresh(symbol, st, cfg, p, resolution):
     st["gb_wf_val"], st["gb_wf_ts"] = vals[-1], ts[-1]
 
 
+def _wf_map(ts, wts, wcl, wres, p):
+    """Je Strategie-Kerze (Beginn ts[i]) der Wellenanker-Wert der letzten dann ABGESCHLOSSENEN Wellenanker-Kerze (kein Vorgriff)."""
+    vals = _wt_series(wcl, p)
+    wms, warm = _res_seconds(wres) * 1000, _wf_warm(p)
+    out, j = [None] * len(ts), -1
+    for i, t in enumerate(ts):
+        while j + 1 < len(wts) and wts[j + 1] + wms <= t:
+            j += 1
+        out[i] = vals[j] if j >= warm else None
+    return out
+
+
 async def _gb_wf_values(symbol, cfg, candles, p, resolution, days, max_candles):
     """Backtest: je Strategie-Kerze der Wellenanker-Wert der letzten zu Kerzenbeginn schon ABGESCHLOSSENEN Wellenanker-Kerze
     (kein Vorgriff). -> (liste, fehler)."""
@@ -197,14 +210,7 @@ async def _gb_wf_values(symbol, cfg, candles, p, resolution, days, max_candles):
     wts, wcl = wc[0], wc[4]
     if len(wcl) < _wf_warm(p) + 2:
         return None, f"Zu wenig Kerzen für den Wellenanker-Filter ({wres})."
-    vals = await asyncio.to_thread(_wt_series, wcl, p)
-    wms, warm = _res_seconds(wres) * 1000, _wf_warm(p)
-    out, j = [None] * len(ts), -1
-    for i, t in enumerate(ts):
-        while j + 1 < len(wts) and wts[j + 1] + wms <= t:
-            j += 1
-        out[i] = vals[j] if j >= warm else None
-    return out, None
+    return await asyncio.to_thread(_wf_map, ts, wts, wcl, wres, p), None
 
 
 def _cross(prev, e, p):
@@ -920,6 +926,122 @@ async def run_gb_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
         "robust_count": len(robust), "lowdd_count": len(lowdd), "max_dd_limit": max_dd_usd,
         "lowdd_results": lowdd[:30], "robust_results": robust_sorted[:30], "results": best[:30], "worst_results": worst[:20],
     }
+
+
+# ============================================================================
+# MONTE-CARLO DER ZEITEINHEITEN: gleiche Einstellungen, jede gewaehlte Zeiteinheit im selben Zeitfenster
+# ============================================================================
+GB_TF_TIME_BUDGET = 90
+
+
+def _agg_minutes(c1, k):
+    """1m-Kerzen -> k-Minuten-Kerzen (an der Epoche ausgerichtet, nur vollstaendige Kerzen). -> (ts, o, h, l, c)"""
+    ts, o, h, l, c = c1[0], c1[1], c1[2], c1[3], c1[4]
+    if k <= 1:
+        return (list(ts), list(o), list(h), list(l), list(c))
+    bucket = k * 60000
+    ot, oo, oh, ol, oc, cnt = [], [], [], [], [], []
+    cur = None
+    for i in range(len(ts)):
+        b = ts[i] // bucket
+        if b != cur:
+            cur = b
+            ot.append(b * bucket); oo.append(o[i]); oh.append(h[i]); ol.append(l[i]); oc.append(c[i]); cnt.append(1)
+        else:
+            if h[i] > oh[-1]:
+                oh[-1] = h[i]
+            if l[i] < ol[-1]:
+                ol[-1] = l[i]
+            oc[-1] = c[i]
+            cnt[-1] += 1
+    keep = [j for j in range(len(ot)) if cnt[j] == k]
+    return tuple([x[j] for j in keep] for x in (ot, oo, oh, ol, oc))
+
+
+def _gb_tf_one(c1, res, k, cfg, base_p, window_start, split_ts, exclude_top_n):
+    c = _agg_minutes(c1, k)
+    ts, h, l, cl = c[0], c[2], c[3], c[4]
+    p = dict(base_p)
+    start_i = next((i for i, t in enumerate(ts) if t >= window_start), len(ts))
+    if len(cl) < _gb_warm(p) + 20 or len(cl) - start_i < 20:
+        return None
+    if p["instant"]:
+        buy, sell, px, lines = gb_signals_instant(h, l, cl, p)
+    else:
+        buy, sell, e_ = gb_signals(cl, p)
+        px = None
+        lines = [(_gb_line(e_, i, "long" if buy[i] else "short", p) if (buy[i] or sell[i]) else None) for i in range(len(buy))]
+    wf = None
+    if p["wf_on"]:
+        wres = _wf_res(p, res)
+        wk = max(1, int(round(_res_seconds(wres) / 60)))
+        wc = c if wk == k else _agg_minutes(c1, wk)
+        wf = _wf_map(ts, wc[0], wc[4], wres, p)
+    trades = _gb_simulate(c, cfg, buy, sell, start_i, p, px, lines, wf)
+    stt = summarize_backtest_trades(trades, exclude_top_n)
+    tr = summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) < split_ts], exclude_top_n)
+    te = summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) >= split_ts], exclude_top_n)
+    dd = abs(stt["max_drawdown_usd"] or 0)
+    return {"resolution": res, "minutes": k, "candles": len(cl) - start_i, "trades": stt["trades"], "win_rate_pct": stt["win_rate_pct"],
+            "total_pnl_usd": stt["total_pnl_usd"], "total_pnl_excl_top_n_usd": stt["total_pnl_excl_top_n_usd"],
+            "max_drawdown_usd": stt["max_drawdown_usd"], "pnl_dd_ratio": round(stt["total_pnl_usd"] / dd, 2) if dd > 0 else None,
+            "pnl_train": tr["total_pnl_usd"], "pnl_test": te["total_pnl_usd"], "trades_test": te["trades"],
+            "robust": 1 if (tr["total_pnl_usd"] > 0 and te["total_pnl_usd"] > 0 and te["trades"] >= 3) else 0}
+
+
+async def run_gb_tf_montecarlo(symbol, cfg, days, resolutions, exclude_top_n=1):
+    """Testet die aktuellen Einstellungen (EMA, Blockstufe, SL/BE/TP, Wellenanker-Filter ...) auf JEDER gewaehlten Zeiteinheit.
+    Die Kerzen werden aus EINER 1m-Abfrage gebildet; alle Zeiteinheiten handeln im selben Zeitfenster (die EMA laeuft vorher ein,
+    gemessen an der laengsten Zeiteinheit). Training = erste 70 %, Test = letzte 30 % des Fensters."""
+    base_p = _gb_params(cfg)
+    wanted = set(resolutions or [])
+    tfs = [r for r in GB_TF_LIST if r in wanted]
+    if not tfs:
+        return {"error": "Bitte mindestens eine Zeiteinheit auswählen."}
+    max_c = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    max_days = max(1, max_c // 1440)
+    eff_days = min(days, max_days)
+    c1, err = await _fetch_cached_mo7_backtest_candles(symbol, "1m", eff_days, max_c, market_type=cfg.get("binance_market_type", "spot"))
+    if err:
+        return {"error": err}
+    if not c1 or len(c1[4]) < 500:
+        return {"error": "Zu wenig 1m-Kerzen erhalten."}
+    c1 = tuple(x[:-1] for x in c1[:5])           # laufende Kerze weglassen
+    ts1 = c1[0]
+    mins = {r: max(1, int(round(_res_seconds(r) / 60))) for r in tfs}
+    warm_min = 0
+    for r in tfs:
+        w = _gb_warm(base_p) * mins[r]
+        if base_p["wf_on"]:
+            w = max(w, _wf_warm(base_p) * max(1, int(round(_res_seconds(_wf_res(base_p, r)) / 60))))
+        warm_min = max(warm_min, w)
+    window_start = ts1[0] + warm_min * 60000
+    usable_days = (ts1[-1] - window_start) / 86_400_000
+    if usable_days < 1:
+        return {"error": f"Zu kurzer Zeitraum: die EMA braucht auf der langsamsten Zeiteinheit ~{round(warm_min / 1440, 1)} Tage Einlaufzeit. Mehr Tage wählen (mind. ~{int(warm_min / 1440) + 3}) oder die langsamen Zeiteinheiten abwählen."}
+    split_ts = window_start + (ts1[-1] - window_start) * (1 - GB_MC_TEST_FRACTION)
+    deadline = time.time() + GB_TF_TIME_BUDGET
+    rows, skipped = [], []
+    for r in tfs:
+        if time.time() > deadline:
+            skipped.append(r)
+            continue
+        row = await asyncio.to_thread(_gb_tf_one, c1, r, mins[r], cfg, base_p, window_start, split_ts, exclude_top_n)
+        if row is None:
+            skipped.append(r)
+        else:
+            row["current"] = 1 if r == cfg.get("gb_resolution") else 0
+            rows.append(row)
+    rows.sort(key=lambda x: x["total_pnl_usd"], reverse=True)
+    note = f"Alle Zeiteinheiten werden aus 1m-Kerzen gebildet (an der Uhrzeit ausgerichtet) und handeln im selben Fenster. Ausstieg {base_p['exit_mode']}, Stufe {base_p['level']}" \
+           + (", invertiert" if base_p["invert"] else "") + (", Wellenanker-Filter an" if base_p["wf_on"] else "") + "."
+    if eff_days < days:
+        note += f" Hinweis: wegen der Kerzen-Obergrenze nur {eff_days} statt {days} Tage geladen."
+    if skipped:
+        note += f" Nicht getestet (Zeitlimit oder zu wenig Kerzen): {', '.join(skipped)}."
+    return {"mode": "tf", "symbol": symbol, "exit_mode": base_p["exit_mode"], "requested_days": days, "days_loaded": round((ts1[-1] - ts1[0]) / 86_400_000, 1),
+            "window_days": round(usable_days, 1), "tested": len(rows), "requested": len(tfs), "test_fraction_pct": int(GB_MC_TEST_FRACTION * 100),
+            "note": note, "results": rows, "robust_count": sum(r["robust"] for r in rows)}
 
 
 # ============================================================================

@@ -2927,13 +2927,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="auction_trend"><label>Cooldown nach SL (Sek.)</label><input type="number" step="1" id="ar_sl_cooldown_seconds"></div>
   <div data-mode="green_block" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🟩 <b>Green Block EMA</b> (eigener Pine-Indikator): Um den Kurs liegen „grüne Blöcke“ in festen Preisstufen. Kreuzt die EMA die <b>obere Linie</b> eines Blocks nach oben, ist das <b>BUY (LONG)</b>; kreuzt sie die <b>untere Linie</b> eines Blocks nach unten, ist das <b>SELL (SHORT)</b>. Signal erst bei Kerzenschluss. Gegensignal dreht die Position (Wechsel), dazu SL, Break-Even und Teil-TPs.</div>
   <div data-mode="green_block"><label>Zeitrahmen (Signal bei Kerzenschluss)</label>
-    <select class="cfg" id="gb_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
+    <select class="cfg" id="gb_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="100m">100 Minuten</option><option value="110m">110 Minuten</option><option value="120m">120 Minuten</option><option value="130m">130 Minuten</option><option value="140m">140 Minuten</option><option value="150m">150 Minuten</option><option value="160m">160 Minuten</option><option value="170m">170 Minuten</option><option value="180m">180 Minuten</option><option value="190m">190 Minuten</option><option value="200m">200 Minuten</option><option value="210m">210 Minuten</option><option value="220m">220 Minuten</option><option value="230m">230 Minuten</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
     <input type="number" step="1" min="1" id="gb_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;">
   </div>
   <div data-mode="green_block"><label>Block-Stufe (Grün = grobe Blöcke mit TP-Optionen; Gelb = 10× feinere Blöcke, NUR Wechsel-Modus ohne TP, dazu fester $-SL und „Break-Even bei Gewinn ($)“ = SL auf Einstieg)</label><select class="cfg" id="gb_level"><option value="green">Grün</option><option value="yellow">Gelb (nur Wechsel, SL auf Einstieg bei Wert)</option></select></div>
   <div data-mode="green_block"><label>Signal umdrehen (invertiert): BUY-Signal eröffnet SHORT, SELL-Signal eröffnet LONG</label><select class="cfg" id="gb_invert"><option value="false">Aus (BUY = Long, SELL = Short)</option><option value="true">An (BUY = Short, SELL = Long)</option></select></div>
   <div data-mode="green_block"><label>🌊 Wellenanker-Filter: Wellenanker über 0 → nur SHORT erlaubt, unter 0 → nur LONG erlaubt, sonst kein Trade (ein gesperrtes Gegensignal schließt die Position nur, ohne neu zu öffnen)</label><select class="cfg" id="gb_wf_on"><option value="false">Aus</option><option value="true">An</option></select></div>
-  <div data-mode="green_block" data-requires="gb_wf_on" data-requires-value="true"><label>Wellenanker-Zeitrahmen (leer = wie die Strategie; es zählt die letzte abgeschlossene Kerze)</label><select class="cfg" id="gb_wf_tf"><option value="">Wie die Strategie</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="4h">4 Stunden</option></select></div>
+  <div data-mode="green_block" data-requires="gb_wf_on" data-requires-value="true"><label>Wellenanker-Zeitrahmen (leer = wie die Strategie; es zählt die letzte abgeschlossene Kerze)</label><select class="cfg" id="gb_wf_tf"><option value="">Wie die Strategie</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="100m">100 Minuten</option><option value="110m">110 Minuten</option><option value="120m">120 Minuten</option><option value="130m">130 Minuten</option><option value="140m">140 Minuten</option><option value="150m">150 Minuten</option><option value="160m">160 Minuten</option><option value="170m">170 Minuten</option><option value="180m">180 Minuten</option><option value="190m">190 Minuten</option><option value="200m">200 Minuten</option><option value="210m">210 Minuten</option><option value="220m">220 Minuten</option><option value="230m">230 Minuten</option><option value="4h">4 Stunden</option></select></div>
   <div data-mode="green_block" data-requires="gb_wf_on" data-requires-value="true"><label>Welche Linie gegen Null prüfen</label><select class="cfg" id="gb_wf_line"><option value="wt2">wt2 (Signallinie, wie die Zonen im Wellenanker)</option><option value="wt1">wt1 (Welle)</option></select></div>
   <div data-mode="green_block" data-requires="gb_wf_on" data-requires-value="true"><label>Wellenanker Kanal-Länge (Standard 10)</label><input type="number" step="1" min="1" id="gb_wf_n1"></div>
   <div data-mode="green_block" data-requires="gb_wf_on" data-requires-value="true"><label>Wellenanker Durchschnitt-Länge (Standard 21)</label><input type="number" step="1" min="1" id="gb_wf_n2"></div>
@@ -4614,6 +4614,28 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="gbmc-worst-title">📉 Die 20 schlechtesten Werte (nach PnL, unabhängig von der Trade-Anzahl)</h3>
   <table id="gbmc-worst-table" style="display:none; margin-top:8px;">
     <thead></thead>
+    <tbody></tbody>
+  </table>
+</div>
+</div>
+
+<div data-mode-section="green_block" style="display:none;">
+<h2 class="section-title">🕒 Green Block EMA Zeiteinheiten-Test (Monte-Carlo)</h2>
+<div class="panel-card">
+  <div style="font-size:13px; color:var(--text-dim); margin-bottom:12px;">
+    Testet die <b>aktuellen Einstellungen</b> oben (EMA, Blockstufe Grün/Gelb, Invertiert, SL/Break-Even/TP, Wellenanker-Filter ...) auf <b>jeder angehakten Zeiteinheit</b> und sortiert nach PnL. Alle Zeiteinheiten werden aus 1m-Kerzen gebildet und handeln im <b>selben Zeitfenster</b> (die Einlaufzeit der EMA richtet sich nach der langsamsten Zeiteinheit - bei 4h sind das einige Tage, wähle daher genug Tage). <b>Training/Test:</b> die ersten 70 % des Fensters sind „Training“, die letzten 30 % „Test“; „robust“ = in beiden im Plus, mit mindestens 3 Test-Trades. Achte auf <b>benachbarte Zeiteinheiten mit ähnlich gutem Ergebnis</b>, nicht auf einen einzelnen Ausreißer.
+  </div>
+  <div style="margin-bottom:12px;"><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="1m" checked style="width:auto;"> 1m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="3m" checked style="width:auto;"> 3m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="5m" checked style="width:auto;"> 5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="15m" checked style="width:auto;"> 15m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="30m" checked style="width:auto;"> 30m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="1h" checked style="width:auto;"> 1h</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="100m" checked style="width:auto;"> 100m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="110m" checked style="width:auto;"> 110m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="120m" checked style="width:auto;"> 120m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="130m" checked style="width:auto;"> 130m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="140m" checked style="width:auto;"> 140m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="150m" checked style="width:auto;"> 150m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="160m" checked style="width:auto;"> 160m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="170m" checked style="width:auto;"> 170m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="180m" checked style="width:auto;"> 180m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="190m" checked style="width:auto;"> 190m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="200m" checked style="width:auto;"> 200m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="210m" checked style="width:auto;"> 210m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="220m" checked style="width:auto;"> 220m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="230m" checked style="width:auto;"> 230m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="gbtf-on" value="4h" checked style="width:auto;"> 4h</label>
+    <div style="margin-top:6px;"><button type="button" id="gbtf-all" style="padding:4px 10px; font-size:12px;">alle</button> <button type="button" id="gbtf-none" style="padding:4px 10px; font-size:12px;">keine</button></div>
+  </div>
+  <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:12px;">
+    <div><label>Zeitraum (Tage)</label><input type="number" step="1" id="gbtf-days" value="30" style="width:90px;"></div>
+    <div><label>Robustheits-Check: beste N ausschließen</label><input type="number" step="1" min="0" id="gbtf-exclude-top-n" value="1" style="width:90px;"></div>
+    <button id="btn-gb-tf-mc" style="padding:12px 24px;">🕒 Zeiteinheiten testen</button>
+  </div>
+  <div id="gbtf-status" style="color:var(--text-dim); font-size:13px;"></div>
+  <table id="gbtf-table" style="display:none; margin-top:8px;">
+    <thead><tr><th class="sortable" data-key="minutes">Zeiteinheit ⇅</th><th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Test-Trades ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th><th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th><th class="sortable" data-key="robust">Robust ⇅</th><th></th></tr></thead>
     <tbody></tbody>
   </table>
 </div>
@@ -6736,6 +6758,54 @@ document.getElementById('btn-gb-mc').addEventListener('click', async () => {
           document.getElementById(`gbmc-${k}-title`).style.display = '';
         }
       });
+    }
+  } catch (e) {
+    if (sweepSymbol !== currentSymbol) return;
+    statusEl.innerText = `❌ Fehler: ${e}`;
+  }
+  if (sweepSymbol === currentSymbol) btn.disabled = false;
+});
+
+const gbTfRowHtml = (r) => `<tr${r.current ? ' style="outline:1px solid #1fcf6e;"' : ''}>
+    <td>${r.resolution}${r.current ? ' (aktuell)' : ''}</td><td>${r.trades}</td><td>${r.win_rate_pct}%</td>
+    <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
+    <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>
+    <td class="${r.pnl_train >= 0 ? 'green' : 'red'}">${r.pnl_train}</td>
+    <td class="${r.pnl_test >= 0 ? 'green' : 'red'}">${r.pnl_test}</td>
+    <td>${r.trades_test}</td><td>${r.max_drawdown_usd}</td><td>${r.pnl_dd_ratio === null || r.pnl_dd_ratio === undefined ? '-' : r.pnl_dd_ratio}</td>
+    <td>${r.robust ? '✅' : '–'}</td>
+    ${applyBtn({gb_resolution: r.resolution})}
+  </tr>`;
+window.gbTfData = [];
+const gbTfRender = makeSortableTable('gbtf-table', () => window.gbTfData, gbTfRowHtml);
+document.getElementById('gbtf-all').addEventListener('click', () => document.querySelectorAll('.gbtf-on').forEach(e => { e.checked = true; }));
+document.getElementById('gbtf-none').addEventListener('click', () => document.querySelectorAll('.gbtf-on').forEach(e => { e.checked = false; }));
+document.getElementById('btn-gb-tf-mc').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-gb-tf-mc');
+  const statusEl = document.getElementById('gbtf-status');
+  const tableEl = document.getElementById('gbtf-table');
+  const sweepSymbol = currentSymbol;
+  const resolutions = Array.from(document.querySelectorAll('.gbtf-on')).filter(e => e.checked).map(e => e.value);
+  if (!resolutions.length) { statusEl.innerText = '❌ Bitte mindestens eine Zeiteinheit anhaken.'; return; }
+  const payload = {
+    mode: 'tf', resolutions, days: parseInt(document.getElementById('gbtf-days').value) || 30,
+    exclude_top_n: parseInt(document.getElementById('gbtf-exclude-top-n').value) || 0,
+    config: buildConfigPayload(),
+  };
+  btn.disabled = true;
+  tableEl.style.display = 'none';
+  statusEl.innerText = `⏳ Lade 1m-Kerzen und teste ${resolutions.length} Zeiteinheiten...`;
+  try {
+    const res = await fetch(`/api/gb_mc?symbol=${sweepSymbol}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    const d = await res.json();
+    if (sweepSymbol !== currentSymbol) return;
+    if (d.error) {
+      statusEl.innerText = `❌ ${d.error}`;
+    } else {
+      statusEl.innerText = `${d.tested} von ${d.requested} Zeiteinheiten getestet (${d.days_loaded} Tage geladen, getestet wird das Fenster der letzten ${d.window_days} Tage - der Rest ist Einlaufzeit; Test = letzte ${d.test_fraction_pct}%, ${d.robust_count} robust). ${d.note || ''}`;
+      window.gbTfData = d.results || [];
+      gbTfRender();
+      if (window.gbTfData.length) tableEl.style.display = '';
     }
   } catch (e) {
     if (sweepSymbol !== currentSymbol) return;
@@ -9727,6 +9797,16 @@ async def handle_gb_montecarlo(request):
     overrides = body.get("config")
     if isinstance(overrides, dict):
         cfg.update({k: v for k, v in overrides.items() if k in cfg})
+    if body.get("mode") == "tf":   # Zeiteinheiten-Test (gleiche Einstellungen auf mehreren Zeiteinheiten)
+        from greenblock import run_gb_tf_montecarlo
+        try:
+            result = await asyncio.wait_for(run_gb_tf_montecarlo(symbol, cfg, days, [str(x) for x in (body.get("resolutions") or [])], exclude_top_n), timeout=BACKTEST_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            return web.json_response({"error": "Zeiteinheiten-Test abgebrochen (Zeitlimit) - kürzeren Zeitraum oder weniger Zeiteinheiten wählen."}, status=504)
+        except Exception as e:
+            debug_log(f"⚠️ [{symbol}] Green-Block-Zeiteinheiten-Test fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
+            return web.json_response({"error": f"Zeiteinheiten-Test fehlgeschlagen: {e}"}, status=500)
+        return web.json_response(result)
     try:
         result = await asyncio.wait_for(run_gb_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n, seed, max_dd_usd), timeout=BACKTEST_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
