@@ -64,6 +64,7 @@ def _gb_params(cfg):
     p = {
         # Block-Stufe: gruen = Preis-Zehnerpotenz / 10, gelb = / 100 (10x feiner)
         "level": "yellow" if yellow else "green", "div": 100.0 if yellow else 10.0,
+        "invert": bool(cfg.get("gb_invert", False)),   # Signal umdrehen: BUY -> SHORT, SELL -> LONG
         "ema": max(1, min(500, int(_fl(cfg, "gb_ema_len", 9)))),
         # "Immer im Trade": jedes Kreuzen zaehlt als Signal (sonst bliebe man nach einem SL-Wechsel gegen den Trend stehen, weil gleiche Signale unterdrueckt werden)
         "only_flip": bool(cfg.get("gb_only_flip", True)) and cfg.get("gb_always_in", "off") not in ("sl", "all"),
@@ -395,10 +396,14 @@ async def check_gb_signal(symbol, buy_i, sell_i, price, line=None):
     tri = None if (buy_i and sell_i) else "long" if buy_i else "short" if sell_i else None
     if tri is None:
         return
+    sig_lbl = "BUY" if tri == "long" else "SELL"
+    if p["invert"]:
+        tri = "short" if tri == "long" else "long"   # invertiert: BUY-Signal -> SHORT, SELL-Signal -> LONG
+        line = None                                   # die Trigger-Linie passt nicht zur umgedrehten Richtung
     if pos is None:
         if not _allowed(tri, p) or time.time() < st.get("gb_sl_cooldown_until", 0.0):
             return
-        debug_log(f"📡 [{symbol}] Green Block Einstieg: {'BUY' if tri == 'long' else 'SELL'} ({tri.upper()}) @ {price}")
+        debug_log(f"📡 [{symbol}] Green Block Einstieg: {sig_lbl}-Signal{' (invertiert)' if p['invert'] else ''} -> {tri.upper()} @ {price}")
         await execute_entry(symbol, tri, price, is_add_on=False)
         if st["position"] is not None:
             _gb_reset_state(st)
@@ -526,7 +531,7 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
 
     def open_pos(direction, price, i):
         size = (margin * leverage) / price
-        sl, tp = _gb_levels(direction, price, size, p, lines[i] if lines else None)
+        sl, tp = _gb_levels(direction, price, size, p, lines[i] if (lines and not p["invert"]) else None)
         return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp,
                 "tps": _gb_ladder(direction, price, size, p), "done": 0, "prot": False}
 
@@ -577,6 +582,8 @@ def _gb_simulate(candles, cfg, buy, sell, start_i, p, entry_px=None, lines=None)
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         if tri is None:
             continue
+        if p["invert"]:
+            tri = "short" if tri == "long" else "long"
         price = entry_px[i] if (entry_px is not None and entry_px[i] is not None) else c[i]
         if position is None:
             if not _allowed(tri, p) or (cool_until is not None and ts[i] < cool_until):
@@ -619,7 +626,7 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
         "symbol": symbol, "entry_mode": "green_block", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round(usable_days, 1),
         "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
-        "note": f"Stufe: {'gelb (nur Wechsel)' if p['level'] == 'yellow' else 'grün'}; Signal: {'sofort (Naeherung ueber Hoch/Tief der Kerze)' if p['instant'] else 'bei Kerzenschluss'}; Ausstieg: {p['exit_mode']}; die ersten {warm} Kerzen dienen nur dem Einlaufen der EMA.",
+        "note": f"Stufe: {'gelb (nur Wechsel)' if p['level'] == 'yellow' else 'grün'}{'; INVERTIERT (BUY-Signal = Short, SELL-Signal = Long)' if p['invert'] else ''}; Signal: {'sofort (Naeherung ueber Hoch/Tief der Kerze)' if p['instant'] else 'bei Kerzenschluss'}; Ausstieg: {p['exit_mode']}; die ersten {warm} Kerzen dienen nur dem Einlaufen der EMA.",
         "signals_buy": sum(buy[warm:]), "signals_sell": sum(sell[warm:]),
         "stats": stats,
         "stats_long": summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
