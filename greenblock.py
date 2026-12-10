@@ -539,6 +539,10 @@ async def gb_poll_loop(symbol):
     while True:
         try:
             cfg = b["config"]
+            if cfg["entry_mode"] == "green_grid":     # eigene Strategie "Green Block Grid" (live: Kurs-Beruehrung der Zonen)
+                await gg_step(symbol)
+                await asyncio.sleep(1.0)
+                continue
             if cfg["entry_mode"] == "green_block" and cfg["bot_active"] and b["state"].get("session_started"):
                 resolution = cfg.get("gb_resolution", "5m")
                 p = _gb_params(cfg)
@@ -1048,6 +1052,253 @@ async def run_gb_tf_montecarlo(symbol, cfg, days, resolutions, exclude_top_n=1):
     return {"mode": "tf", "symbol": symbol, "exit_mode": base_p["exit_mode"], "requested_days": days, "days_loaded": round((ts1[-1] - ts1[0]) / 86_400_000, 1),
             "window_days": round(usable_days, 1), "tested": len(rows), "requested": len(tfs), "test_fraction_pct": int(GB_MC_TEST_FRACTION * 100),
             "note": note, "results": rows, "robust_count": sum(r["robust"] for r in rows)}
+
+
+
+# ============================================================================
+# GREEN BLOCK GRID (entry_mode "green_grid", Config-Praefix gg_*) - eigene Strategie
+# ============================================================================
+# Zonen = die gruenen (oder gelben) Bloecke (je Einheit bei 0,2 und 0,8). Beruehrt der Kurs eine Zone, wird gekauft
+# (Long ODER Short). Bei weiteren, noch unbenutzten Zonen im Minus wird nachgekauft. Beruehrt der Kurs spaeter wieder
+# eine Zone UND die Gesamtposition ist im Plus, wird ALLES verkauft; sonst wird auf die naechste Zone gewartet.
+GG_DIRECTIONS = ("both", "long_only", "short_only")
+
+
+def _gg_params(cfg):
+    yellow = cfg.get("gg_level", "green") == "yellow"
+    d = cfg.get("gg_direction", "both")
+    return {
+        "level": "yellow" if yellow else "green", "div": 100.0 if yellow else 10.0,
+        "fine": max(-2, min(2, int(_fl(cfg, "gg_fine_shift", 0)))),
+        "width": max(0.01, min(5.0, _fl(cfg, "gg_width", 0.1))),
+        "direction": d if d in GG_DIRECTIONS else "both",
+        "max_entries": max(1, min(50, int(_fl(cfg, "gg_max_entries", 5)))),
+        "min_profit": max(0.0, _fl(cfg, "gg_min_profit_usd", 0.0)),
+        "sl_usd": max(0.0, _fl(cfg, "gg_sl_usd", 0.0)),
+    }
+
+
+def _gg_reset_state(st):
+    st["gg_used"] = []
+
+
+def _gg_zones(a, b, p):
+    """Zonen (lo, hi, level), in die der Kurs auf dem Weg a -> b NEU eintritt (a liegt noch nicht im Band), in Laufrichtung geordnet."""
+    if a == b or min(a, b) <= 0:
+        return []
+    lo_p, hi_p = (a, b) if a < b else (b, a)
+    unit = _unit((a + b) / 2.0, p["fine"], p["div"])
+    half = 0.02 * unit * p["width"]
+    k0, k1 = math.floor(lo_p / unit) - 1, math.floor(hi_p / unit) + 1
+    if k1 - k0 > 400:   # Sicherung bei riesigen Luecken: nur die Zonen nahe am Endpunkt
+        if b >= a:
+            k0 = k1 - 400
+        else:
+            k1 = k0 + 400
+    out = []
+    for k in range(k0, k1 + 1):
+        for off in (0.2, 0.8):
+            lvl = (k + off) * unit
+            if lvl <= 0:
+                continue
+            lo_z, hi_z = lvl - half, lvl + half
+            if hi_z < lo_p or lo_z > hi_p or (lo_z <= a <= hi_z):
+                continue
+            out.append((lo_z, hi_z, lvl))
+    out.sort(key=lambda z: z[2], reverse=(b < a))
+    return out
+
+
+def _gg_entry_dir(p, approach):
+    """Richtung des Erst-Kaufs: Long-/Short-Modus fest, bei "both": von oben in die Zone gefallen -> Long, von unten angestiegen -> Short."""
+    if p["direction"] == "long_only":
+        return "long"
+    if p["direction"] == "short_only":
+        return "short"
+    return "long" if approach == "down" else "short"
+
+
+def _gg_pnl(direction, avg, size, price):
+    return ((price - avg) if direction == "long" else (avg - price)) * size
+
+
+async def _gg_handle_touch(symbol, level, approach, price, p):
+    b = BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    pos = st["position"]
+    key = round(level, 8)
+    used = st.get("gg_used")
+    if used is None:
+        used = st["gg_used"] = []
+    if pos is None:
+        d = _gg_entry_dir(p, approach)
+        debug_log(f"📡 [{symbol}] Green Block Grid: Zone {round(level, 6)} berührt ({'von oben' if approach == 'down' else 'von unten'}) -> {d.upper()} @ {price}")
+        await execute_entry(symbol, d, price, is_add_on=False)
+        if st["position"] is not None:
+            st["gg_used"] = [key]
+        return
+    avg, size = st.get("avg_entry_price"), st.get("total_coin_size") or 0
+    if not avg or size <= 0:
+        return
+    pnl = _gg_pnl(pos, avg, size, price)
+    if pnl > 0 and pnl >= p["min_profit"]:
+        debug_log(f"🎯 [{symbol}] Green Block Grid: Zone {round(level, 6)} berührt, Position im Plus ({round(pnl, 2)} $) -> alles verkaufen @ {price}")
+        await execute_exit(symbol, price, "GG-TP")
+        if st["position"] is None:
+            st["gg_used"] = []
+        return
+    if pnl < 0 and key not in used and len(used) < p["max_entries"]:
+        debug_log(f"📡 [{symbol}] Green Block Grid: Zone {round(level, 6)} berührt, Position im Minus ({round(pnl, 2)} $) -> Nachkauf {len(used) + 1}/{p['max_entries']} ({pos.upper()}) @ {price}")
+        before = st.get("entry_count")
+        await execute_entry(symbol, pos, price, is_add_on=True)
+        if st.get("entry_count") != before:
+            used.append(key)
+        return
+    why = "Zone schon benutzt" if key in used else "Maximum an Käufen erreicht" if pnl < 0 else "noch nicht im Plus"
+    debug_log(f"⏳ [{symbol}] Green Block Grid: Zone {round(level, 6)} berührt - {why} (PnL {round(pnl, 2)} $) -> warte auf die nächste Zone")
+
+
+async def gg_step(symbol):
+    """Ein Live-Durchlauf (ca. jede Sekunde): Kurs-Segment seit dem letzten Durchlauf auf Zonen-Beruehrungen pruefen."""
+    b = BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    p = _gg_params(cfg)
+    price = st.get("last_price")
+    now = time.time()
+    prev = st.get("gg_prev")
+    st["gg_prev"] = price
+    if not cfg["bot_active"] or not st.get("session_started"):
+        if now - st.get("gg_hb", 0.0) > 300:
+            st["gg_hb"] = now
+            why = "Bot nicht gestartet (bot_active aus)" if not cfg["bot_active"] else "nach Neustart/Deploy noch nicht per Start-Knopf gestartet (session_started fehlt)"
+            debug_log(f"⏸️ [{symbol}] Green Block Grid pausiert: {why} - Stop und dann Start druecken")
+        return
+    if price is None:
+        return
+    pos = st["position"]
+    if pos is None and st.get("gg_used"):
+        st["gg_used"] = []
+    avg, size = st.get("avg_entry_price"), st.get("total_coin_size") or 0
+    if pos is not None and p["sl_usd"] > 0 and avg and size > 0 and _gg_pnl(pos, avg, size, price) <= -p["sl_usd"]:
+        debug_log(f"🚪 [{symbol}] Green Block Grid Notausstieg: Verlust {round(_gg_pnl(pos, avg, size, price), 2)} $ >= {p['sl_usd']:g} $ @ {price}")
+        await execute_exit(symbol, price, "GG-SL")
+        if st["position"] is None:
+            st["gg_used"] = []
+        return
+    if prev is not None and prev != price:
+        zones = _gg_zones(prev, price, p)
+        if zones:
+            lo_z, hi_z, lvl = zones[-1]      # bei Spruengen ueber mehrere Zonen zaehlt die zuletzt erreichte (am aktuellen Kurs)
+            await _gg_handle_touch(symbol, lvl, "up" if price > prev else "down", price, p)
+    if now - st.get("gg_hb", 0.0) > 300:
+        st["gg_hb"] = now
+        unit = _unit(price, p["fine"], p["div"])
+        k = math.floor(price / unit)
+        lv = sorted((k + kk + off) * unit for kk in (-1, 0, 1, 2) for off in (0.2, 0.8))
+        below = max((x for x in lv if x < price), default=None)
+        above = min((x for x in lv if x > price), default=None)
+        debug_log(f"🟢 [{symbol}] Green Block Grid läuft ({'GELB' if p['level'] == 'yellow' else 'GRÜN'}, {p['direction']}): Position={pos or 'flach'}"
+                  f" ({len(st.get('gg_used') or [])}/{p['max_entries']} Käufe), Preis={price}, nächste Zone unten={round(below, 6) if below else '-'} oben={round(above, 6) if above else '-'}")
+
+
+def _gg_simulate(candles, cfg, p):
+    """Backtest: Kerzenverlauf Open -> Tief -> Hoch -> Close (bullisch) bzw. Open -> Hoch -> Tief -> Close (baerisch), Fills am Zonenrand."""
+    ts, o, h, l, c = candles[0], candles[1], candles[2], candles[3], candles[4]
+    n = len(c)
+    notional = cfg["margin"] * cfg["leverage"]
+    trades, pos = [], None
+    counts = {"long": 0, "short": 0, "adds": 0}
+    prev_close = o[0]
+    for i in range(n):
+        path = [prev_close, o[i]] + ([l[i], h[i]] if c[i] >= o[i] else [h[i], l[i]]) + [c[i]]
+        for a, b in zip(path, path[1:]):
+            if a == b:
+                continue
+            for lo_z, hi_z, lvl in _gg_zones(a, b, p):
+                ref = lo_z if b > a else hi_z
+                key = round(lvl, 8)
+                if pos is None:
+                    d = _gg_entry_dir(p, "up" if b > a else "down")
+                    pos = {"dir": d, "entries": [(ref, notional / ref)], "used": {key}, "entry_i": i}
+                    counts[d] += 1
+                    continue
+                size = sum(e[1] for e in pos["entries"])
+                avg = sum(e[0] * e[1] for e in pos["entries"]) / size
+                pnl = _gg_pnl(pos["dir"], avg, size, ref)
+                if pnl > 0 and pnl >= p["min_profit"]:
+                    _bt_close_trade(trades, pos["dir"], avg, ref, size, i, pos["entry_i"], "GG-TP", ts=ts)
+                    pos = None
+                elif pnl < 0 and key not in pos["used"] and len(pos["entries"]) < p["max_entries"]:
+                    pos["entries"].append((ref, notional / ref))
+                    pos["used"].add(key)
+                    counts["adds"] += 1
+            if pos is not None and p["sl_usd"] > 0:
+                size = sum(e[1] for e in pos["entries"])
+                avg = sum(e[0] * e[1] for e in pos["entries"]) / size
+                if _gg_pnl(pos["dir"], avg, size, b) <= -p["sl_usd"]:
+                    sgn = 1 if pos["dir"] == "long" else -1
+                    px = avg - sgn * p["sl_usd"] / size
+                    _bt_close_trade(trades, pos["dir"], avg, px, size, i, pos["entry_i"], "GG-SL", ts=ts)
+                    pos = None
+        prev_close = c[i]
+    if pos is not None:
+        size = sum(e[1] for e in pos["entries"])
+        avg = sum(e[0] * e[1] for e in pos["entries"]) / size
+        _bt_close_trade(trades, pos["dir"], avg, c[n - 1], size, n - 1, pos["entry_i"], "END-OF-BACKTEST", ts=ts)
+    return trades, counts
+
+
+async def run_gg_backtest(symbol, cfg, days, exclude_top_n=1):
+    max_candles = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    resolution = cfg.get("gg_resolution", "1m")
+    if resolution in SUB_MINUTE_RESOLUTIONS:
+        resolution = "1m"
+    p = _gg_params(cfg)
+    candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
+    if err:
+        return {"error": err}
+    if not candles or len(candles[4]) < 50:
+        return {"error": "Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten."}
+    ts = candles[0]
+    trades, counts = await asyncio.to_thread(_gg_simulate, candles, cfg, p)
+    stats = summarize_backtest_trades(trades, exclude_top_n)
+    return {
+        "symbol": symbol, "entry_mode": "green_grid", "resolution": resolution,
+        "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1),
+        "candles_processed": len(ts), "candle_cap": max_candles, "cache_used": False,
+        "note": f"Zonen: {'gelb' if p['level'] == 'yellow' else 'grün'}, Breite-Faktor {p['width']:g}, Richtung {p['direction']}, max. {p['max_entries']} Käufe; "
+                f"Zonenberührung aus dem Kerzenverlauf (Open→Tief→Hoch→Close bzw. Open→Hoch→Tief→Close), Fills am Zonenrand; {counts['adds']} Nachkäufe. "
+                f"Alles wird verkauft, sobald eine Zone berührt wird UND die Position im Plus ist; eine am Ende noch offene Position wird zum letzten Kurs gezählt (END-OF-BACKTEST).",
+        "signals_buy": counts["long"], "signals_sell": counts["short"],
+        "stats": stats,
+        "stats_long": summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
+        "stats_short": summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
+        "trades": trades,
+    }
+
+
+def gg_chart_payload(ts, o, h, l, c, cfg, max_bars=1000):
+    p = _gg_params(cfg)
+    n = len(c)
+    if n < 5:
+        return None
+    off = max(0, n - max_bars)
+    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, n)]
+    boxes, last = [], c[n - 1]
+    if last > 0:
+        unit = _unit(last, p["fine"], p["div"])
+        half = 0.02 * unit * p["width"]
+        kc = math.floor(last / unit)
+        max_dst = last * GB_CHART_RANGE_PCT / 100.0
+        nn = min(math.ceil(max_dst / unit), 8)
+        t1, t2 = ts[off] // 1000, ts[n - 1] // 1000
+        for i in range(-nn, nn + 1):
+            for offs in (0.2, 0.8):
+                lvl = (kc + i + offs) * unit
+                if lvl > 0 and abs(lvl - last) <= max_dst:
+                    boxes.append({"kind": "long", "state": "open", "armed": False, "t1": t1, "t2": t2, "top": lvl + half, "bottom": lvl - half})
+    return {"candles": candles, "wt1": [], "wt2": [], "markers": [], "levels": [], "boxes": boxes, "gb_lines": [],
+            "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": n}
 
 
 # ============================================================================

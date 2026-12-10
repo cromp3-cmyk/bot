@@ -581,6 +581,11 @@ def default_config():
         "gb_wf_on": os.getenv("GB_WF_ON", "false").lower() == "true", "gb_wf_tf": os.getenv("GB_WF_TF", ""), "gb_wf_line": os.getenv("GB_WF_LINE", "wt2"),
         "gb_wf_n1": int(os.getenv("GB_WF_N1", "10")), "gb_wf_n2": int(os.getenv("GB_WF_N2", "21")), "gb_wf_sig": int(os.getenv("GB_WF_SIG", "4")),
         "gb_wf_scale": float(os.getenv("GB_WF_SCALE", "1.35")),
+        # ===== Green Block Grid (entry_mode green_grid): Kauf bei Zonen-Beruehrung, Nachkauf an weiteren Zonen, Verkauf an einer Zone nur im Plus =====
+        "gg_direction": os.getenv("GG_DIRECTION", "both"), "gg_level": os.getenv("GG_LEVEL", "green"), "gg_fine_shift": int(os.getenv("GG_FINE_SHIFT", "0")),
+        "gg_width": float(os.getenv("GG_WIDTH", "0.1")), "gg_max_entries": int(os.getenv("GG_MAX_ENTRIES", "5")),
+        "gg_min_profit_usd": float(os.getenv("GG_MIN_PROFIT_USD", "0")), "gg_sl_usd": float(os.getenv("GG_SL_USD", "0")),
+        "gg_resolution": os.getenv("GG_RESOLUTION", "1m"),
         "gb_only_flip": os.getenv("GB_ONLY_FLIP", "true").lower() == "true", "gb_instant": os.getenv("GB_INSTANT", "true").lower() == "true",
         "gb_fine_shift": int(os.getenv("GB_FINE_SHIFT", "0")), "gb_width": float(os.getenv("GB_WIDTH", "1.0")),
         "gb_exit_mode": os.getenv("GB_EXIT_MODE", "flip"), "gb_direction_mode": os.getenv("GB_DIRECTION_MODE", "both"),
@@ -961,7 +966,7 @@ PERSISTED_STATE_KEYS = [
     "lb_sl_price", "lb_tp_price", "lb_be_price", "lb_be", "lb_sl_cooldown_until",
     "mf_sl_price", "mf_tp_price", "mf_sl_cooldown_until", "mf_tps", "mf_tp_pcts", "mf_tp_done", "mf_be", "mf_entries", "mf_last_entry",
     "ar_sl_price", "ar_tp_price", "ar_sl_cooldown_until", "ar_tps", "ar_tp_pcts", "ar_tp_done", "ar_be", "ar_entries", "ar_last_entry", "ar_best",
-    "gb_sl_price", "gb_tp_price", "gb_sl_cooldown_until", "gb_tps", "gb_tp_pcts", "gb_tp_done", "gb_be", "gb_runner",
+    "gg_used", "gb_sl_price", "gb_tp_price", "gb_sl_cooldown_until", "gb_tps", "gb_tp_pcts", "gb_tp_done", "gb_be", "gb_runner",
     "pv_sl_price", "pv_tp_price", "pv_sl_cooldown_until", "pv_tps", "pv_tp_pcts", "pv_tp_done", "pv_be", "pv_entries", "pv_last_entry",
     "mt_sl_price", "mt_tp1_price", "mt_tp2_price", "mt_tp3_price", "mt_tp1_done", "mt_tp2_done", "mt_sl_cooldown_until",
     # Scalp VWAP OBV RSI: fehlte hier komplett (anders als bei allen anderen Strategien oben) -
@@ -1158,6 +1163,7 @@ _STRATEGY_STATE_RESETS = {
     "mom_field": ("mom_field", "_mf_reset_state"),
     "auction_trend": ("auction", "_ar_reset_state"),
     "green_block": ("greenblock", "_gb_reset_state"),
+    "green_grid": ("greenblock", "_gg_reset_state"),
     "pivot_reversal": ("pivot", "_pv_reset_state"),
     "lsob": ("lsob", "_lb_reset_state"),
     "rlm": ("rlm", "_rlm_reset_state"),
@@ -2288,6 +2294,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <option value="pivot_reversal">Pivot Reversal (BUY/SELL-Wechsel bei Ausbruch über das letzte Pivot-Hoch/-Tief, Heikin-Ashi/Renko wählbar, SL/TP, Teil-TPs, Break-Even)</option>
       <option value="auction_trend">Auction Range Migration Trend (schneller LONG/SHORT-Wechsel bei Trendwechsel, Flip in einer Order, SL/TP, Teil-TPs)</option>
       <option value="green_block">Green Block EMA (EMA kreuzt die Linie eines grünen Blocks → BUY/SELL-Wechsel, SL, Break-Even, Teil-TPs)</option>
+      <option value="green_grid">Green Block Grid (Kauf bei Berührung einer Zone, Nachkäufe an weiteren Zonen, alles verkaufen erst an einer Zone UND im Plus)</option>
       <option value="mom_field">Momentum-Feld (BUY/SELL beim Nulldurchgang des Momentums, Hintergrund rot/grün, SL/TP, Teil-TPs)</option>
       <option value="lsob">LSOB (Sweep → Box → Ausbruch → Retest → Ablehnungskerze, TP 1:2, Break-Even bei halbem Ziel)</option>
       <option value="wae_ema">WAE-Zonen + EMA9 (WAE-Zone aus höherem Zeitrahmen, CALL/PUT bei Zone + EMA, wählbarer Ausstieg, optional $-SL/-TP)</option>
@@ -2925,6 +2932,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="auction_trend" data-requires="ar_tp_mode" data-requires-value="partial"><label>SL auf Break-Even nach TP1</label><select class="cfg" id="ar_be_after_tp1"><option value="true">An</option><option value="false">Aus</option></select></div>
   <div data-mode="auction_trend" data-requires="ar_tp_mode" data-requires-value="partial"><label>SL auf TP1 nach TP2</label><select class="cfg" id="ar_sl_to_tp1_on_tp2"><option value="true">An</option><option value="false">Aus</option></select></div>
   <div data-mode="auction_trend"><label>Cooldown nach SL (Sek.)</label><input type="number" step="1" id="ar_sl_cooldown_seconds"></div>
+  <div data-mode="green_grid" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🟩 <b>Green Block Grid</b>: Die Zonen sind die grünen (oder gelben) Blöcke. <b>Berührt der Kurs eine Zone</b>, kauft der Bot (bei „Beide“: von oben in die Zone gefallen = Long, von unten angestiegen = Short). Liegt die Position im Minus und der Kurs berührt eine <b>weitere, noch nicht benutzte Zone</b>, wird nachgekauft (bis zum Maximum). Berührt der Kurs <b>wieder eine Zone</b> und die <b>Gesamtposition ist im Plus</b>, wird <b>alles</b> verkauft - sonst wartet der Bot auf die nächste Zone. Jeder Kauf = Margin × Hebel. Kein fester SL (optional Notausstieg unten). Live zählt der Lighter-Preis, der Backtest rechnet aus dem Kerzenverlauf.</div>
+  <div data-mode="green_grid"><label>Richtung</label><select class="cfg" id="gg_direction"><option value="both">Beide (von oben in die Zone = Long, von unten = Short)</option><option value="long_only">Nur Long (jede Zonen-Berührung kauft)</option><option value="short_only">Nur Short (jede Zonen-Berührung verkauft)</option></select></div>
+  <div data-mode="green_grid"><label>Zonen-Stufe</label><select class="cfg" id="gg_level"><option value="green">Grün (grobe Zonen)</option><option value="yellow">Gelb (10× feinere Zonen)</option></select></div>
+  <div data-mode="green_grid"><label>Zonen-Breite (Faktor, 0,1 = dünne Zone, 1,0 = wie im Pine-Block)</label><input type="number" step="0.05" min="0.01" max="5" id="gg_width"></div>
+  <div data-mode="green_grid"><label>Zonen-Feinheit verschieben (Dekaden, +1 = gröber, -1 = feiner)</label><input type="number" step="1" min="-2" max="2" id="gg_fine_shift"></div>
+  <div data-mode="green_grid"><label>Max. Käufe je Position (1 = nur der Erst-Kauf, danach Nachkäufe an weiteren Zonen)</label><input type="number" step="1" min="1" max="50" id="gg_max_entries"></div>
+  <div data-mode="green_grid"><label>Mindestgewinn ($) der Gesamtposition, damit an einer Zone verkauft wird (0 = jeder Gewinn über 0)</label><input type="number" step="0.1" min="0" id="gg_min_profit_usd"></div>
+  <div data-mode="green_grid"><label>Notausstieg bei Verlust ($ der Gesamtposition, 0 = aus, so wie vom Grid gewünscht kein SL)</label><input type="number" step="1" min="0" id="gg_sl_usd"></div>
+  <div data-mode="green_grid"><label>Zeitrahmen für Backtest und Chart (live zählt der Preis)</label><select class="cfg" id="gg_resolution"><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option></select></div>
   <div data-mode="green_block" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🟩 <b>Green Block EMA</b> (eigener Pine-Indikator): Um den Kurs liegen „grüne Blöcke“ in festen Preisstufen. Kreuzt die EMA die <b>obere Linie</b> eines Blocks nach oben, ist das <b>BUY (LONG)</b>; kreuzt sie die <b>untere Linie</b> eines Blocks nach unten, ist das <b>SELL (SHORT)</b>. Signal erst bei Kerzenschluss. Gegensignal dreht die Position (Wechsel), dazu SL, Break-Even und Teil-TPs.</div>
   <div data-mode="green_block"><label>Zeitrahmen (Signal bei Kerzenschluss)</label>
     <select class="cfg" id="gb_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="100m">100 Minuten</option><option value="110m">110 Minuten</option><option value="120m">120 Minuten</option><option value="130m">130 Minuten</option><option value="140m">140 Minuten</option><option value="150m">150 Minuten</option><option value="160m">160 Minuten</option><option value="170m">170 Minuten</option><option value="180m">180 Minuten</option><option value="190m">190 Minuten</option><option value="200m">200 Minuten</option><option value="210m">210 Minuten</option><option value="220m">220 Minuten</option><option value="230m">230 Minuten</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
@@ -7774,6 +7790,12 @@ async function refresh() {
     document.getElementById('gb_wf_on').value = String(!!data.config.gb_wf_on);
     document.getElementById('gb_wf_tf').value = data.config.gb_wf_tf || '';
     document.getElementById('gb_wf_line').value = data.config.gb_wf_line === 'wt1' ? 'wt1' : 'wt2';
+    ['gg_width', 'gg_fine_shift', 'gg_max_entries', 'gg_min_profit_usd', 'gg_sl_usd'].forEach(id => {
+      const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id];
+    });
+    document.getElementById('gg_direction').value = data.config.gg_direction || 'both';
+    document.getElementById('gg_level').value = data.config.gg_level === 'yellow' ? 'yellow' : 'green';
+    document.getElementById('gg_resolution').value = data.config.gg_resolution || '1m';
     document.getElementById('gb_only_flip').value = String(data.config.gb_only_flip !== false);
     document.getElementById('gb_instant').value = String(data.config.gb_instant !== false);
     document.getElementById('gb_sl_line').value = String(!!data.config.gb_sl_line);
@@ -8375,6 +8397,14 @@ function buildConfigPayload() {
     gb_wf_n2: parseInt(document.getElementById('gb_wf_n2').value) || 21,
     gb_wf_sig: parseInt(document.getElementById('gb_wf_sig').value) || 4,
     gb_wf_scale: parseFloat(document.getElementById('gb_wf_scale').value) || 1.35,
+    gg_direction: document.getElementById('gg_direction').value,
+    gg_level: document.getElementById('gg_level').value,
+    gg_width: parseFloat(document.getElementById('gg_width').value) || 0.1,
+    gg_fine_shift: parseInt(document.getElementById('gg_fine_shift').value) || 0,
+    gg_max_entries: parseInt(document.getElementById('gg_max_entries').value) || 5,
+    gg_min_profit_usd: parseFloat(document.getElementById('gg_min_profit_usd').value) || 0,
+    gg_sl_usd: parseFloat(document.getElementById('gg_sl_usd').value) || 0,
+    gg_resolution: document.getElementById('gg_resolution').value,
     gb_ema_len: parseInt(document.getElementById('gb_ema_len').value) || 9,
     gb_only_flip: document.getElementById('gb_only_flip').value === 'true',
     gb_instant: document.getElementById('gb_instant').value === 'true',
@@ -8957,7 +8987,7 @@ async def handle_config_update(request):
                 "er_tp1_close_pct", "er_tp2_close_pct", "er_sl_to_breakeven_on_tp1", "er_sl_to_tp1_on_tp2", "er_sl_cooldown_seconds",
                 "dv_resolution", "dv_sens", "dv_direction_mode", "dv_exit_mode", "dv_sl_usd", "dv_tp_usd", "dv_trail_usd", "dv_invert", "zl_resolution", "zl_length", "zl_mult", "zl_entry_mode", "zl_direction_mode", "zl_adx_min", "zl_adx_len", "zl_adx_directional", "zl_be_usd", "zl_trail_usd", "zl_trail_start_usd", "zl_ema_on", "zl_ema_len", "zl_ema_tf", "zl_invert", "zl_wf_on", "zl_wf_zone", "zl_wf_bars", "zl_exit_mode",
                 "zl_flip_on_exit", "zl_sl_mode", "zl_sl_trail", "zl_sl_usd", "zl_tp1_usd", "zl_tp1_pct", "zl_tp2_usd", "zl_tp2_pct",
-                "dv_sl_cooldown_seconds", "gb_resolution", "gb_level", "gb_invert", "gb_wf_on", "gb_wf_tf", "gb_wf_line", "gb_wf_n1", "gb_wf_n2", "gb_wf_sig", "gb_wf_scale", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_always_in", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
+                "dv_sl_cooldown_seconds", "gg_direction", "gg_level", "gg_fine_shift", "gg_width", "gg_max_entries", "gg_min_profit_usd", "gg_sl_usd", "gg_resolution", "gb_resolution", "gb_level", "gb_invert", "gb_wf_on", "gb_wf_tf", "gb_wf_line", "gb_wf_n1", "gb_wf_n2", "gb_wf_sig", "gb_wf_scale", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_always_in", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
                 "vc_resolution","vc_ema_len","vc_source","vc_anchor","vc_band_mult","vc_band_volume","vc_direction_mode","vc_sl_buffer_pct","vc_be_pct","vc_tp_mode","vc_tp_usd","vc_wa_tf","vc_wa_src","vc_wa_n1","vc_wa_n2","vc_wa_sig_len","vc_wa_wave_scale","vc_wa_zone","vc_tp1_on","vc_tp1_rr","vc_tp1_pct","vc_adx_min","vc_adx_len","vc_adx_directional","vc_cross_min_pct","vc_cross_confirm","rlm_resolution","rlm_swing_len","rlm_level_tol","rlm_min_touches","rlm_half_life","rlm_levels_per_side","rlm_min_score","rlm_reject_clv","rlm_cooldown","rlm_sl_usd","rlm_tp_usd","rlm_atr_len","rlm_tp1_r","rlm_tp2_r","rlm_tp3_r","rlm_tp1_close_pct","rlm_tp2_close_pct","rlm_direction_mode","rlm_candle_type","rlm_trend_filter","rlm_trend_tf","rlm_trend_mode","rlm_trend_ilen","rlm_trend_slen","rlm_sl_mode","rlm_be_after_tp1","rlm_reverse",
                 "tfl_resolution", "tfl_trend_tf", "tfl_trend_mode", "tfl_trend_ilen", "tfl_trend_slen", "tfl_direction_mode", "tfl_tp_usd", "tfl_sl_usd", "tfl_max_entries", "tfl_flip_mode",
                 "pm_resolution", "pm_len", "pm_long", "pm_short", "pm_direction_mode", "pm_sl_usd", "pm_tp_usd", "pm_trail_usd", "pm_sl_cooldown_seconds",
@@ -9088,6 +9118,7 @@ async def handle_wa_live_chart(request):
     is_mf = cfg.get("entry_mode") == "mom_field"
     is_ar = cfg.get("entry_mode") == "auction_trend"
     is_gb = cfg.get("entry_mode") == "green_block"
+    is_gg = cfg.get("entry_mode") == "green_grid"
     is_pv = cfg.get("entry_mode") == "pivot_reversal"
     is_lb = cfg.get("entry_mode") == "lsob"
     is_tfl = cfg.get("entry_mode") == "trendfolge"
@@ -9098,7 +9129,7 @@ async def handle_wa_live_chart(request):
     tf = request.query.get("tf", "")
     SUBMIN = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "45s": 45}
     if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN:
-        tf = cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
+        tf = cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
         if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
             tf = "5m"
     if tf in SUBMIN:
@@ -9134,6 +9165,9 @@ async def handle_wa_live_chart(request):
     elif is_ar:
         from auction import ar_chart_payload
         payload = await asyncio.to_thread(ar_chart_payload, ts, o, h, l, c, cfg, 1000)
+    elif is_gg:
+        from greenblock import gg_chart_payload
+        payload = await asyncio.to_thread(gg_chart_payload, ts, o, h, l, c, cfg, 1000)
     elif is_gb:
         from greenblock import gb_chart_payload
         payload = await asyncio.to_thread(gb_chart_payload, ts, o, h, l, c, cfg, 1000)
@@ -9334,8 +9368,13 @@ async def handle_backtest(request):
     # bricht die Coroutine nach Ablauf hart ab (CancelledError propagiert nach innen),
     # damit sowas nie wieder unbegrenzt weiterlaufen und Ressourcen binden kann.
     try:
+        if entry_mode == "green_grid":
+            from greenblock import run_gg_backtest
+            _bt_job = run_gg_backtest(symbol, cfg, days, exclude_top_n)
+        else:
+            _bt_job = run_backtest(symbol, entry_mode, cfg, days, exclude_top_n)
         result = await asyncio.wait_for(
-            run_backtest(symbol, entry_mode, cfg, days, exclude_top_n),
+            _bt_job,
             timeout=BACKTEST_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError:
