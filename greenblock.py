@@ -617,6 +617,12 @@ async def gb_poll_loop(symbol):
                 elif due_heartbeat and not closed_ts and (resolution in SUB_MINUTE_RESOLUTIONS or _need_fetch):
                     last_heartbeat = now
                     debug_log(f"⏳ [{symbol}] Green Block wartet: keine Kerzen erhalten (Auflösung {resolution})")
+                if time.time() - last_heartbeat > 300:   # Lebenszeichen auch zwischen Kerzenschluessen (bei langen Zeitrahmen sonst stundenlang still)
+                    last_heartbeat = time.time()
+                    wv = st.get("gb_wf_val")
+                    debug_log(f"🟢 [{symbol}] Green Block läuft ({'GELB' if p['level'] == 'yellow' else 'GRÜN'}{', invertiert' if p['invert'] else ''}): {resolution}, EMA {p['ema']}, "
+                              f"Position={st['position'] or 'flach'}, Preis={st.get('last_price')}"
+                              + (f", Wellenanker({p['wf_line']})={round(wv, 2) if wv is not None else 'n/a'}" if p["wf_on"] else "") + " - wartet auf das nächste Signal")
             elif cfg["entry_mode"] == "green_block" and time.time() - last_heartbeat > 300:
                 last_heartbeat = time.time()
                 why = "Bot nicht gestartet (bot_active aus)" if not cfg["bot_active"] else "nach Neustart/Deploy noch nicht per Start-Knopf gestartet (session_started fehlt)"
