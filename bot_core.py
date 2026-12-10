@@ -2945,7 +2945,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="auction_trend" data-requires="ar_tp_mode" data-requires-value="partial"><label>SL auf TP1 nach TP2</label><select class="cfg" id="ar_sl_to_tp1_on_tp2"><option value="true">An</option><option value="false">Aus</option></select></div>
   <div data-mode="auction_trend"><label>Cooldown nach SL (Sek.)</label><input type="number" step="1" id="ar_sl_cooldown_seconds"></div>
   <div data-mode="ema_angle" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">📐 <b>EMA Winkel</b>: misst die Steigung der EMA über X Kerzen in ATR und rechnet sie in einen Winkel um (wie der Pine-Indikator „EMA Winkel Indikator“). <b>LONG</b>, wenn der Winkel die Schwelle (z.B. +75°) von unten kreuzt, <b>SHORT</b>, wenn er −Schwelle von oben kreuzt. Nur abgeschlossene Kerzen; nach einem Neustart wird die erste Kerze nur gemerkt.</div>
-  <div data-mode="ema_angle"><label>Zeitrahmen</label><select class="cfg" id="ea_resolution"><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="2h">2 Stunden</option><option value="4h">4 Stunden</option></select></div>
+  <div data-mode="ema_angle"><label>Zeitrahmen</label><select class="cfg" id="ea_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="100m">100 Minuten</option><option value="110m">110 Minuten</option><option value="120m">120 Minuten</option><option value="130m">130 Minuten</option><option value="140m">140 Minuten</option><option value="150m">150 Minuten</option><option value="160m">160 Minuten</option><option value="170m">170 Minuten</option><option value="180m">180 Minuten</option><option value="190m">190 Minuten</option><option value="200m">200 Minuten</option><option value="210m">210 Minuten</option><option value="220m">220 Minuten</option><option value="230m">230 Minuten</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
+    <input type="number" step="1" min="1" id="ea_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;"></div>
   <div data-mode="ema_angle"><label>EMA-Länge</label><input type="number" step="1" min="1" max="500" id="ea_ema_len"></div>
   <div data-mode="ema_angle"><label>Winkel über X Kerzen</label><input type="number" step="1" min="1" max="100" id="ea_lookback"></div>
   <div data-mode="ema_angle"><label>Winkel-Skalierung</label><input type="number" step="0.5" min="0.1" id="ea_factor"></div>
@@ -5961,7 +5962,7 @@ function getResolutionField(fieldId) {
   }
   return select.value;
 }
-document.querySelectorAll('#sa_resolution, #zl_resolution, #vc_resolution, #gq_resolution, #da_resolution, #es_resolution, #ht_resolution, #cp_resolution, #utb_resolution, #wtc_resolution, #pk_resolution, #pk_mtf_tf1, #pk_mtf_tf2, #pk_mtf_tf3, #utb_mtf_tf1, #utb_mtf_tf2, #utb_mtf_tf3, #fr_resolution, #cd_resolution, #fr_zscore_resolution, #cd_zscore_resolution, #rf_resolution, #rf_zscore_resolution, #utb_zscore_resolution, #fr_mtf_tf1, #fr_adx_resolution, #sr_resolution, #sr_adx_resolution, #sr_ema_resolution, #hvd_resolution, #hvd_adx_filter_resolution, #ab_resolution, #er_resolution, #mt_resolution, #pm_resolution, #wd_resolution, #mf_resolution, #ar_resolution, #gb_resolution, #pv_resolution, #lb_resolution, #we_resolution, #pa_resolution, #dv_resolution, #ab_trend_filter_resolution, #hvd_trend_filter_resolution, #scalp_timeframe, #scalp_supertrend_filter_resolution, #liq_timeframe, #wa_timeframe').forEach(sel => {
+document.querySelectorAll('#sa_resolution, #zl_resolution, #vc_resolution, #gq_resolution, #da_resolution, #es_resolution, #ht_resolution, #cp_resolution, #utb_resolution, #wtc_resolution, #pk_resolution, #pk_mtf_tf1, #pk_mtf_tf2, #pk_mtf_tf3, #utb_mtf_tf1, #utb_mtf_tf2, #utb_mtf_tf3, #fr_resolution, #cd_resolution, #fr_zscore_resolution, #cd_zscore_resolution, #rf_resolution, #rf_zscore_resolution, #utb_zscore_resolution, #fr_mtf_tf1, #fr_adx_resolution, #sr_resolution, #sr_adx_resolution, #sr_ema_resolution, #hvd_resolution, #hvd_adx_filter_resolution, #ab_resolution, #er_resolution, #mt_resolution, #pm_resolution, #wd_resolution, #mf_resolution, #ar_resolution, #gb_resolution, #ea_resolution, #pv_resolution, #lb_resolution, #we_resolution, #pa_resolution, #dv_resolution, #ab_trend_filter_resolution, #hvd_trend_filter_resolution, #scalp_timeframe, #scalp_supertrend_filter_resolution, #liq_timeframe, #wa_timeframe').forEach(sel => {
   sel.addEventListener('change', () => {
     const customInput = document.getElementById(sel.id + '_custom_minutes');
     customInput.style.display = sel.value === 'custom' ? '' : 'none';
@@ -8071,7 +8072,7 @@ async function refresh() {
     ['ea_ema_len', 'ea_lookback', 'ea_factor', 'ea_entry_deg', 'ea_atr_len', 'ea_exit_deg', 'ea_sl_usd', 'ea_tp_usd', 'ea_tp1_usd', 'ea_tp2_usd', 'ea_tp3_usd', 'ea_tp1_pct', 'ea_tp2_pct', 'ea_be_trigger_usd', 'ea_be_plus_usd'].forEach(id => {
       const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id];
     });
-    document.getElementById('ea_resolution').value = data.config.ea_resolution || '5m';
+    setResolutionField('ea_resolution', data.config.ea_resolution || '5m');
     document.getElementById('ea_direction').value = data.config.ea_direction || 'both';
     document.getElementById('ea_invert').value = String(data.config.ea_invert).toLowerCase() === 'true' ? 'true' : 'false';
     document.getElementById('ea_exit_mode').value = data.config.ea_exit_mode || 'flip';
@@ -8689,7 +8690,7 @@ function buildConfigPayload() {
     gg_min_profit_usd: parseFloat(document.getElementById('gg_min_profit_usd').value) || 0,
     gg_sl_usd: parseFloat(document.getElementById('gg_sl_usd').value) || 0,
     gg_resolution: document.getElementById('gg_resolution').value,
-    ea_resolution: document.getElementById('ea_resolution').value,
+    ea_resolution: getResolutionField('ea_resolution'),
     ea_ema_len: parseInt(document.getElementById('ea_ema_len').value) || 9,
     ea_lookback: parseInt(document.getElementById('ea_lookback').value) || 3,
     ea_factor: parseFloat(document.getElementById('ea_factor').value) || 10,

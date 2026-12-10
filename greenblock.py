@@ -18,6 +18,7 @@ import asyncio
 import itertools
 import math
 import random
+import re
 import time
 import traceback
 
@@ -1339,6 +1340,11 @@ def gg_chart_payload(ts, o, h, l, c, cfg, max_bars=1000):
 EA_RES_OK = GB_TF_LIST
 
 
+def _ea_res_ok(res):
+    """Erlaubt sind die Sekunden-Zeitrahmen des Bots (5s..45s), beliebige Minuten (z.B. 8m, 24m, 110m) und Stunden (1h, 4h)."""
+    return isinstance(res, str) and (res in SUB_MINUTE_RESOLUTIONS or re.fullmatch(r"\d{1,4}[mh]", res) is not None)
+
+
 def _ea_params(cfg):
     ex = cfg.get("ea_exit_mode", "flip")
     d = cfg.get("ea_direction", "both")
@@ -1676,7 +1682,7 @@ async def ea_step(symbol):
         return
     p = _ea_params(cfg)
     resolution = cfg.get("ea_resolution", "5m")
-    if resolution not in EA_RES_OK or resolution in SUB_MINUTE_RESOLUTIONS:
+    if not _ea_res_ok(resolution):
         resolution = "5m"
     res_s = _res_seconds(resolution)
     price = st.get("last_price")
@@ -1686,7 +1692,20 @@ async def ea_step(symbol):
     cache = _EA_CACHE.get(symbol)
     if cache is None or last is None or res_s <= 60 or (now % res_s) < 6:
         need = min(1000, max(300, _ea_warm(p) * 3))
-        data = await fetch_candles_binance_multi(symbol, resolution, count_back=need, market_type=cfg.get("binance_market_type", "spot"))
+        data = None
+        if resolution in SUB_MINUTE_RESOLUTIONS:        # Sekunden-Kerzen baut der Bot selbst aus den Live-Preisen
+            sec_len = SUB_MINUTE_RESOLUTIONS[resolution]
+            local = get_seconds_candles(st, sec_len, need)
+            if local and local[0]:
+                lts, lo_, lh, ll, lc = local[:5]
+                if lts[-1] + sec_len * 1000 > now * 1000:           # die letzte ist die laufende Kerze
+                    data = (lts, lo_, lh, ll, lc)
+                else:                                              # alle geschlossen: laufende Kerze fehlt noch -> kuenstlich mit dem Live-Preis
+                    nxt = lts[-1] + sec_len * 1000
+                    px0 = price if price is not None else lc[-1]
+                    data = (lts + [nxt], lo_ + [px0], lh + [px0], ll + [px0], lc + [px0])
+        else:
+            data = await fetch_candles_binance_multi(symbol, resolution, count_back=need, market_type=cfg.get("binance_market_type", "spot"))
         if data and len(data[4]) > _ea_warm(p) + 3:
             ts, o, h, l, c = (x[:-1] for x in data[:5])
             age = (now * 1000 - ts[-1]) / 1000
@@ -1858,8 +1877,10 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
 async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
     max_candles = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
     resolution = cfg.get("ea_resolution", "5m")
-    if resolution not in EA_RES_OK or resolution in SUB_MINUTE_RESOLUTIONS:
+    if not _ea_res_ok(resolution):
         resolution = "5m"
+    if resolution in SUB_MINUTE_RESOLUTIONS:
+        max_candles = min(max_candles, 5000)
     p = _ea_params(cfg)
     candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
     if err:
@@ -1947,7 +1968,7 @@ async def run_ea_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
     """Wie run_gb_montecarlo: Raster (wenn der Raum in 'runs' passt) sonst Zufall; Training (70 %) / Test (30 %); die aktuellen Einstellungen laufen als Referenz mit."""
     base_p = _ea_params(cfg)
     resolution = cfg.get("ea_resolution", "5m")
-    if resolution not in EA_RES_OK or resolution in SUB_MINUTE_RESOLUTIONS:
+    if not _ea_res_ok(resolution):
         resolution = "5m"
     if not vary:
         return {"error": "Bitte mindestens einen Wert zum Variieren auswählen."}
@@ -1968,6 +1989,8 @@ async def run_ea_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
     if base_p["tp_mode"] == "partial" and "tp_usd" in ranges:
         return {"error": "Der einzelne Take-Profit wirkt im Modus „Teil-TPs“ nicht - bitte stattdessen TP1/TP2/TP3 variieren."}
     max_candles = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    if resolution in SUB_MINUTE_RESOLUTIONS:
+        max_candles = min(max_candles, 5000)
     p_max = dict(base_p, **{k: ranges[k][1] for k in ranges if k in base_p})
     candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
     if err:
