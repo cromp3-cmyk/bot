@@ -1202,50 +1202,74 @@ async def gg_step(symbol):
 
 
 def _gg_simulate(candles, cfg, p):
-    """Backtest: Kerzenverlauf Open -> Tief -> Hoch -> Close (bullisch) bzw. Open -> Hoch -> Tief -> Close (baerisch), Fills am Zonenrand."""
+    """Backtest: Kerzenverlauf Open -> Tief -> Hoch -> Close (bullisch) bzw. Open -> Hoch -> Tief -> Close (baerisch), Fills am Zonenrand.
+    Gibt (trades, counts, rows) zurueck: trades = geschlossene Positionen (fuer die Statistik), rows = Zeitleiste aus
+    EINSTIEG-/NACHKAUF-Zeilen und den geschlossenen Positionen (fuer die Tabelle im Dashboard)."""
     ts, o, h, l, c = candles[0], candles[1], candles[2], candles[3], candles[4]
     n = len(c)
     notional = cfg["margin"] * cfg["leverage"]
-    trades, pos = [], None
+    trades, rows, pos = [], [], None
     counts = {"long": 0, "short": 0, "adds": 0}
     prev_close = o[0]
+
+    def stats_of(pos_):
+        size_ = sum(e[1] for e in pos_["entries"])
+        return size_, sum(e[0] * e[1] for e in pos_["entries"]) / size_
+
+    def track(pos_, price):
+        # echter Verlauf des offenen PnL mit dem JEWEILS aktuellen Durchschnitt und der aktuellen Groesse
+        size_, avg_ = stats_of(pos_)
+        v = _gg_pnl(pos_["dir"], avg_, size_, price)
+        pos_["mae"], pos_["mfe"] = min(pos_["mae"], v), max(pos_["mfe"], v)
+
+    def close(pos_, avg_, px, size_, i_, reason):
+        track(pos_, px)
+        _bt_close_trade(trades, pos_["dir"], avg_, px, size_, i_, pos_["entry_i"], reason, ts=ts)
+        t = trades[-1]
+        t["mae_usd"], t["mfe_usd"] = round(pos_["mae"], 2), round(pos_["mfe"], 2)
+        t["entries"] = len(pos_["entries"])
+        rows.append(t)
+
     for i in range(n):
         path = [prev_close, o[i]] + ([l[i], h[i]] if c[i] >= o[i] else [h[i], l[i]]) + [c[i]]
-        for a, b in zip(path, path[1:]):
-            if a == b:
+        for a_, b_ in zip(path, path[1:]):
+            if a_ == b_:
                 continue
-            for lo_z, hi_z, lvl in _gg_zones(a, b, p):
-                ref = lo_z if b > a else hi_z
+            for lo_z, hi_z, lvl in _gg_zones(a_, b_, p):
+                ref = lo_z if b_ > a_ else hi_z
                 key = round(lvl, 8)
                 if pos is None:
-                    d = _gg_entry_dir(p, "up" if b > a else "down")
-                    pos = {"dir": d, "entries": [(ref, notional / ref)], "used": {key}, "entry_i": i}
+                    d = _gg_entry_dir(p, "up" if b_ > a_ else "down")
+                    pos = {"dir": d, "entries": [(ref, notional / ref)], "used": {key}, "entry_i": i, "mae": 0.0, "mfe": 0.0}
                     counts[d] += 1
+                    rows.append({"dir": d, "entry": round(ref, 8), "entry_ts": ts[i], "row_ts": ts[i], "exit_ts": None, "exit": None,
+                                 "reason": "EINSTIEG", "pnl": None})
                     continue
-                size = sum(e[1] for e in pos["entries"])
-                avg = sum(e[0] * e[1] for e in pos["entries"]) / size
+                size, avg = stats_of(pos)
+                track(pos, ref)
                 pnl = _gg_pnl(pos["dir"], avg, size, ref)
                 if pnl > 0 and pnl >= p["min_profit"]:
-                    _bt_close_trade(trades, pos["dir"], avg, ref, size, i, pos["entry_i"], "GG-TP", ts=ts)
+                    close(pos, avg, ref, size, i, "GG-TP")
                     pos = None
                 elif pnl < 0 and key not in pos["used"] and len(pos["entries"]) < p["max_entries"]:
                     pos["entries"].append((ref, notional / ref))
                     pos["used"].add(key)
                     counts["adds"] += 1
-            if pos is not None and p["sl_usd"] > 0:
-                size = sum(e[1] for e in pos["entries"])
-                avg = sum(e[0] * e[1] for e in pos["entries"]) / size
-                if _gg_pnl(pos["dir"], avg, size, b) <= -p["sl_usd"]:
-                    sgn = 1 if pos["dir"] == "long" else -1
-                    px = avg - sgn * p["sl_usd"] / size
-                    _bt_close_trade(trades, pos["dir"], avg, px, size, i, pos["entry_i"], "GG-SL", ts=ts)
-                    pos = None
+                    rows.append({"dir": pos["dir"], "entry": round(ref, 8), "entry_ts": ts[pos["entry_i"]], "row_ts": ts[i], "exit_ts": None,
+                                 "exit": None, "reason": f"NACHKAUF {len(pos['entries'])}", "pnl": None})
+            if pos is not None:
+                track(pos, b_)
+                if p["sl_usd"] > 0:
+                    size, avg = stats_of(pos)
+                    if _gg_pnl(pos["dir"], avg, size, b_) <= -p["sl_usd"]:
+                        sgn = 1 if pos["dir"] == "long" else -1
+                        close(pos, avg, avg - sgn * p["sl_usd"] / size, size, i, "GG-SL")
+                        pos = None
         prev_close = c[i]
     if pos is not None:
-        size = sum(e[1] for e in pos["entries"])
-        avg = sum(e[0] * e[1] for e in pos["entries"]) / size
-        _bt_close_trade(trades, pos["dir"], avg, c[n - 1], size, n - 1, pos["entry_i"], "END-OF-BACKTEST", ts=ts)
-    return trades, counts
+        size, avg = stats_of(pos)
+        close(pos, avg, c[n - 1], size, n - 1, "END-OF-BACKTEST")
+    return trades, counts, rows
 
 
 async def run_gg_backtest(symbol, cfg, days, exclude_top_n=1):
@@ -1260,7 +1284,7 @@ async def run_gg_backtest(symbol, cfg, days, exclude_top_n=1):
     if not candles or len(candles[4]) < 50:
         return {"error": "Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten."}
     ts = candles[0]
-    trades, counts = await asyncio.to_thread(_gg_simulate, candles, cfg, p)
+    trades, counts, rows = await asyncio.to_thread(_gg_simulate, candles, cfg, p)
     stats = summarize_backtest_trades(trades, exclude_top_n)
     return {
         "symbol": symbol, "entry_mode": "green_grid", "resolution": resolution,
@@ -1273,7 +1297,7 @@ async def run_gg_backtest(symbol, cfg, days, exclude_top_n=1):
         "stats": stats,
         "stats_long": summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
         "stats_short": summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
-        "trades": trades,
+        "trades": rows,
     }
 
 
