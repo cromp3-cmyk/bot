@@ -586,6 +586,16 @@ def default_config():
         "gg_width": float(os.getenv("GG_WIDTH", "0.1")), "gg_max_entries": int(os.getenv("GG_MAX_ENTRIES", "5")),
         "gg_min_profit_usd": float(os.getenv("GG_MIN_PROFIT_USD", "0")), "gg_sl_usd": float(os.getenv("GG_SL_USD", "0")),
         "gg_resolution": os.getenv("GG_RESOLUTION", "1m"),
+        # ===== EMA Winkel (entry_mode ema_angle): Steigungswinkel der EMA (in ATR) kreuzt +/-Schwelle =====
+        "ea_resolution": os.getenv("EA_RESOLUTION", "5m"), "ea_ema_len": int(os.getenv("EA_EMA_LEN", "9")), "ea_lookback": int(os.getenv("EA_LOOKBACK", "3")),
+        "ea_factor": float(os.getenv("EA_FACTOR", "10")), "ea_entry_deg": float(os.getenv("EA_ENTRY_DEG", "75")), "ea_exit_deg": float(os.getenv("EA_EXIT_DEG", "0")),
+        "ea_atr_len": int(os.getenv("EA_ATR_LEN", "14")), "ea_exit_mode": os.getenv("EA_EXIT_MODE", "flip"), "ea_direction": os.getenv("EA_DIRECTION", "both"),
+        "ea_invert": os.getenv("EA_INVERT", "false"), "ea_sl_usd": float(os.getenv("EA_SL_USD", "0")), "ea_tp_usd": float(os.getenv("EA_TP_USD", "0")),
+        "ea_instant": os.getenv("EA_INSTANT", "true"), "ea_always_in": os.getenv("EA_ALWAYS_IN", "off"), "ea_tp_mode": os.getenv("EA_TP_MODE", "single"),
+        "ea_tp1_usd": float(os.getenv("EA_TP1_USD", "5")), "ea_tp2_usd": float(os.getenv("EA_TP2_USD", "10")), "ea_tp3_usd": float(os.getenv("EA_TP3_USD", "15")),
+        "ea_tp1_pct": float(os.getenv("EA_TP1_PCT", "33")), "ea_tp2_pct": float(os.getenv("EA_TP2_PCT", "33")),
+        "ea_be_trigger_usd": float(os.getenv("EA_BE_TRIGGER_USD", "0")), "ea_be_plus_usd": float(os.getenv("EA_BE_PLUS_USD", "0")),
+        "ea_be_after_tp1": os.getenv("EA_BE_AFTER_TP1", "true"), "ea_sl_to_tp1_on_tp2": os.getenv("EA_SL_TO_TP1_ON_TP2", "true"),
         "gb_only_flip": os.getenv("GB_ONLY_FLIP", "true").lower() == "true", "gb_instant": os.getenv("GB_INSTANT", "true").lower() == "true",
         "gb_fine_shift": int(os.getenv("GB_FINE_SHIFT", "0")), "gb_width": float(os.getenv("GB_WIDTH", "1.0")),
         "gb_exit_mode": os.getenv("GB_EXIT_MODE", "flip"), "gb_direction_mode": os.getenv("GB_DIRECTION_MODE", "both"),
@@ -966,7 +976,7 @@ PERSISTED_STATE_KEYS = [
     "lb_sl_price", "lb_tp_price", "lb_be_price", "lb_be", "lb_sl_cooldown_until",
     "mf_sl_price", "mf_tp_price", "mf_sl_cooldown_until", "mf_tps", "mf_tp_pcts", "mf_tp_done", "mf_be", "mf_entries", "mf_last_entry",
     "ar_sl_price", "ar_tp_price", "ar_sl_cooldown_until", "ar_tps", "ar_tp_pcts", "ar_tp_done", "ar_be", "ar_entries", "ar_last_entry", "ar_best",
-    "gg_used", "gb_sl_price", "gb_tp_price", "gb_sl_cooldown_until", "gb_tps", "gb_tp_pcts", "gb_tp_done", "gb_be", "gb_runner",
+    "gg_used", "ea_sl_price", "ea_tp_price", "ea_tps", "ea_tp_pcts", "ea_tp_done", "ea_be", "gb_sl_price", "gb_tp_price", "gb_sl_cooldown_until", "gb_tps", "gb_tp_pcts", "gb_tp_done", "gb_be", "gb_runner",
     "pv_sl_price", "pv_tp_price", "pv_sl_cooldown_until", "pv_tps", "pv_tp_pcts", "pv_tp_done", "pv_be", "pv_entries", "pv_last_entry",
     "mt_sl_price", "mt_tp1_price", "mt_tp2_price", "mt_tp3_price", "mt_tp1_done", "mt_tp2_done", "mt_sl_cooldown_until",
     # Scalp VWAP OBV RSI: fehlte hier komplett (anders als bei allen anderen Strategien oben) -
@@ -1164,6 +1174,7 @@ _STRATEGY_STATE_RESETS = {
     "auction_trend": ("auction", "_ar_reset_state"),
     "green_block": ("greenblock", "_gb_reset_state"),
     "green_grid": ("greenblock", "_gg_reset_state"),
+    "ema_angle": ("greenblock", "_ea_reset_state"),
     "pivot_reversal": ("pivot", "_pv_reset_state"),
     "lsob": ("lsob", "_lb_reset_state"),
     "rlm": ("rlm", "_rlm_reset_state"),
@@ -2295,6 +2306,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <option value="auction_trend">Auction Range Migration Trend (schneller LONG/SHORT-Wechsel bei Trendwechsel, Flip in einer Order, SL/TP, Teil-TPs)</option>
       <option value="green_block">Green Block EMA (EMA kreuzt die Linie eines grünen Blocks → BUY/SELL-Wechsel, SL, Break-Even, Teil-TPs)</option>
       <option value="green_grid">Green Block Grid (Kauf bei Berührung einer Zone, Nachkäufe an weiteren Zonen, alles verkaufen erst an einer Zone UND im Plus)</option>
+      <option value="ema_angle">EMA Winkel (Steigungswinkel der EMA in ATR kreuzt ±Schwelle, z.B. 75°)</option>
       <option value="mom_field">Momentum-Feld (BUY/SELL beim Nulldurchgang des Momentums, Hintergrund rot/grün, SL/TP, Teil-TPs)</option>
       <option value="lsob">LSOB (Sweep → Box → Ausbruch → Retest → Ablehnungskerze, TP 1:2, Break-Even bei halbem Ziel)</option>
       <option value="wae_ema">WAE-Zonen + EMA9 (WAE-Zone aus höherem Zeitrahmen, CALL/PUT bei Zone + EMA, wählbarer Ausstieg, optional $-SL/-TP)</option>
@@ -2932,6 +2944,31 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="auction_trend" data-requires="ar_tp_mode" data-requires-value="partial"><label>SL auf Break-Even nach TP1</label><select class="cfg" id="ar_be_after_tp1"><option value="true">An</option><option value="false">Aus</option></select></div>
   <div data-mode="auction_trend" data-requires="ar_tp_mode" data-requires-value="partial"><label>SL auf TP1 nach TP2</label><select class="cfg" id="ar_sl_to_tp1_on_tp2"><option value="true">An</option><option value="false">Aus</option></select></div>
   <div data-mode="auction_trend"><label>Cooldown nach SL (Sek.)</label><input type="number" step="1" id="ar_sl_cooldown_seconds"></div>
+  <div data-mode="ema_angle" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">📐 <b>EMA Winkel</b>: misst die Steigung der EMA über X Kerzen in ATR und rechnet sie in einen Winkel um (wie der Pine-Indikator „EMA Winkel Indikator“). <b>LONG</b>, wenn der Winkel die Schwelle (z.B. +75°) von unten kreuzt, <b>SHORT</b>, wenn er −Schwelle von oben kreuzt. Nur abgeschlossene Kerzen; nach einem Neustart wird die erste Kerze nur gemerkt.</div>
+  <div data-mode="ema_angle"><label>Zeitrahmen</label><select class="cfg" id="ea_resolution"><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="2h">2 Stunden</option><option value="4h">4 Stunden</option></select></div>
+  <div data-mode="ema_angle"><label>EMA-Länge</label><input type="number" step="1" min="1" max="500" id="ea_ema_len"></div>
+  <div data-mode="ema_angle"><label>Winkel über X Kerzen</label><input type="number" step="1" min="1" max="100" id="ea_lookback"></div>
+  <div data-mode="ema_angle"><label>Winkel-Skalierung</label><input type="number" step="0.5" min="0.1" id="ea_factor"></div>
+  <div data-mode="ema_angle"><label>Signal ab Winkel (Grad)</label><input type="number" step="1" min="1" max="89" id="ea_entry_deg"></div>
+  <div data-mode="ema_angle"><label>ATR-Länge</label><input type="number" step="1" min="1" max="200" id="ea_atr_len"></div>
+  <div data-mode="ema_angle"><label>Richtung</label><select class="cfg" id="ea_direction"><option value="both">Long und Short</option><option value="long">Nur Long</option><option value="short">Nur Short</option></select></div>
+  <div data-mode="ema_angle"><label>Umdrehen (Long-Signal = Short und umgekehrt)</label><select class="cfg" id="ea_invert"><option value="false">Nein</option><option value="true">Ja (invertiert)</option></select></div>
+  <div data-mode="ema_angle"><label>Ausstieg</label><select class="cfg" id="ea_exit_mode"><option value="flip">Wechsel bei Gegensignal (Long ↔ Short)</option><option value="angle">Winkel-Ausstieg (Winkel fällt zurück auf die Ausstiegs-Schwelle)</option><option value="sltp_only">Nur SL/TP (Gegensignal ignorieren)</option></select></div>
+  <div data-mode="ema_angle"><label>Winkel-Ausstieg bei Grad (nur im Modus Winkel-Ausstieg, 0 = Nulllinie)</label><input type="number" step="1" min="-89" max="89" id="ea_exit_deg"></div>
+  <div data-mode="ema_angle"><label>SL ($ Verlust der Position, 0 = aus)</label><input type="number" step="0.5" min="0" id="ea_sl_usd"></div>
+  <div data-mode="ema_angle"><label>Signal-Zeitpunkt</label><select class="cfg" id="ea_instant"><option value="true">Sofort (schon beim Kreuzen während der laufenden Kerze, schnelle Wechsel)</option><option value="false">Erst bei Kerzenschluss</option></select></div>
+  <div data-mode="ema_angle"><label>Immer im Trade (nach Ausstieg sofort Gegenrichtung)</label><select class="cfg" id="ea_always_in"><option value="off">Aus</option><option value="sl">Nach SL / Break-Even</option><option value="all">Nach SL, Break-Even und TP</option></select></div>
+  <div data-mode="ema_angle"><label>Take-Profit-Modus</label><select class="cfg" id="ea_tp_mode"><option value="single">Ein TP (Wert unten)</option><option value="partial">Teil-TPs (TP1 / TP2 / TP3)</option></select></div>
+  <div data-mode="ema_angle"><label>Ein-TP ($ Gewinn der Position, 0 = aus)</label><input type="number" step="0.5" min="0" id="ea_tp_usd"></div>
+  <div data-mode="ema_angle"><label>TP1 ($ Gewinn)</label><input type="number" step="0.5" min="0" id="ea_tp1_usd"></div>
+  <div data-mode="ema_angle"><label>TP1 Teilverkauf %</label><input type="number" step="1" min="1" max="100" id="ea_tp1_pct"></div>
+  <div data-mode="ema_angle"><label>TP2 ($ Gewinn, größer als TP1)</label><input type="number" step="0.5" min="0" id="ea_tp2_usd"></div>
+  <div data-mode="ema_angle"><label>TP2 Teilverkauf % der Restposition</label><input type="number" step="1" min="1" max="100" id="ea_tp2_pct"></div>
+  <div data-mode="ema_angle"><label>TP3 ($ Gewinn, schließt den Rest)</label><input type="number" step="0.5" min="0" id="ea_tp3_usd"></div>
+  <div data-mode="ema_angle"><label>Nach TP1: SL auf Einstieg</label><select class="cfg" id="ea_be_after_tp1"><option value="true">Ja</option><option value="false">Nein</option></select></div>
+  <div data-mode="ema_angle"><label>Nach TP2: SL auf TP1</label><select class="cfg" id="ea_sl_to_tp1_on_tp2"><option value="true">Ja</option><option value="false">Nein</option></select></div>
+  <div data-mode="ema_angle"><label>Break-Even: SL auf Einstieg ab Gewinn $ (0 = aus)</label><input type="number" step="0.5" min="0" id="ea_be_trigger_usd"></div>
+  <div data-mode="ema_angle"><label>Break-Even Aufschlag $ ins Plus</label><input type="number" step="0.1" min="0" id="ea_be_plus_usd"></div>
   <div data-mode="green_grid" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🟩 <b>Green Block Grid</b>: Die Zonen sind die grünen (oder gelben) Blöcke. <b>Berührt der Kurs eine Zone</b>, kauft der Bot (bei „Beide“: von oben in die Zone gefallen = Long, von unten angestiegen = Short). Liegt die Position im Minus und der Kurs berührt eine <b>weitere, noch nicht benutzte Zone</b>, wird nachgekauft (bis zum Maximum). Berührt der Kurs <b>wieder eine Zone</b> und die <b>Gesamtposition ist im Plus</b>, wird <b>alles</b> verkauft - sonst wartet der Bot auf die nächste Zone. Jeder Kauf = Margin × Hebel. Kein fester SL (optional Notausstieg unten). Live zählt der Lighter-Preis, der Backtest rechnet aus dem Kerzenverlauf.</div>
   <div data-mode="green_grid"><label>Richtung</label><select class="cfg" id="gg_direction"><option value="both">Beide (von oben in die Zone = Long, von unten = Short)</option><option value="long_only">Nur Long (jede Zonen-Berührung kauft)</option><option value="short_only">Nur Short (jede Zonen-Berührung verkauft)</option></select></div>
   <div data-mode="green_grid"><label>Zonen-Stufe</label><select class="cfg" id="gg_level"><option value="green">Grün (grobe Zonen)</option><option value="yellow">Gelb (10× feinere Zonen)</option></select></div>
@@ -4651,6 +4688,111 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </div>
   <div id="gbtf-status" style="color:var(--text-dim); font-size:13px;"></div>
   <table id="gbtf-table" style="display:none; margin-top:8px;">
+    <thead><tr><th class="sortable" data-key="minutes">Zeiteinheit ⇅</th><th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Test-Trades ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th><th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th><th class="sortable" data-key="robust">Robust ⇅</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+</div>
+
+<div data-mode-section="ema_angle" style="display:none;">
+<h2 class="section-title">🎲 EMA Winkel Monte-Carlo (frei wählbare Werte)</h2>
+<div class="panel-card">
+  <div style="font-size:13px; color:var(--text-dim); margin-bottom:12px;">
+    Hake an, <b>welche Werte</b> zufällig variiert werden sollen, und gib je einen Bereich an. Alles, was nicht angehakt ist, bleibt wie in den Einstellungen oben (Zeitrahmen, Signal-Zeitpunkt, Ausstieg, Richtung, Margin, Hebel). Die aktuellen Einstellungen laufen immer als <b>Referenz</b> mit.
+    Alle Kombinationen handeln im selben Fenster (letzte N Tage, die EMA läuft vorher ein). <b>Gegen Überanpassung:</b> die ersten 70 % sind „Training“, die letzten 30 % „Test“; „robust“ heißt: in Training UND Test im Plus, mit mindestens 3 Test-Trades. Achte auf eine <b>breite Hochebene</b> guter Werte, nicht auf einen einzelnen Spitzenwert.
+    <b>Raster statt Zufall:</b> passt der ganze Raum in die Durchläufe, wird <b>jede</b> Kombination getestet. Tipp: variiere erst EMA × Winkel × Schwelle, setze die besten Werte oben und variiere danach SL/Break-Even/TP. Zeitlimit etwa 70 Sekunden.
+  </div>
+  <table style="margin-bottom:12px;">
+    <thead><tr><th>Variieren</th><th>Wert</th><th>von</th><th>bis</th></tr></thead>
+    <tbody>
+    <tr><td><input type="checkbox" id="eamc-on-ema" checked></td><td>EMA-Länge</td>
+      <td><input type="number" step="1" id="eamc-min-ema" value="5" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-ema" value="15" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-lookback" checked></td><td>Winkel über X Kerzen</td>
+      <td><input type="number" step="1" id="eamc-min-lookback" value="2" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-lookback" value="6" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-factor"></td><td>Winkel-Skalierung</td>
+      <td><input type="number" step="1" id="eamc-min-factor" value="6" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-factor" value="16" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-deg" checked></td><td>Signal ab Winkel (Grad)</td>
+      <td><input type="number" step="1" id="eamc-min-deg" value="55" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-deg" value="80" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-sl_usd"></td><td>Stop-Loss $ pro Position (0 = kein SL)</td>
+      <td><input type="number" step="1" id="eamc-min-sl_usd" value="3" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-sl_usd" value="20" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-be_usd"></td><td>Break-Even bei Gewinn $ (0 = aus)</td>
+      <td><input type="number" step="0.5" id="eamc-min-be_usd" value="2" style="width:80px;"></td>
+      <td><input type="number" step="0.5" id="eamc-max-be_usd" value="15" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-tp_usd"></td><td>Ein-TP $ (nur Modus „Ein TP“)</td>
+      <td><input type="number" step="1" id="eamc-min-tp_usd" value="5" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-tp_usd" value="40" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-tp1_usd"></td><td>Teil-TPs: TP1 $ (nur bei „Teil-TPs“)</td>
+      <td><input type="number" step="1" id="eamc-min-tp1_usd" value="3" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-tp1_usd" value="15" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-tp2_usd"></td><td>Teil-TPs: TP2 $ (größer als TP1)</td>
+      <td><input type="number" step="1" id="eamc-min-tp2_usd" value="8" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-tp2_usd" value="30" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-tp3_usd"></td><td>Teil-TPs: TP3 $ (schließt den Rest)</td>
+      <td><input type="number" step="1" id="eamc-min-tp3_usd" value="15" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-tp3_usd" value="60" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-tp1_pct"></td><td>Teil-TPs: TP1 Teilverkauf %</td>
+      <td><input type="number" step="1" id="eamc-min-tp1_pct" value="20" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-tp1_pct" value="50" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="eamc-on-tp2_pct"></td><td>Teil-TPs: TP2 Teilverkauf % der Restposition</td>
+      <td><input type="number" step="1" id="eamc-min-tp2_pct" value="20" style="width:80px;"></td>
+      <td><input type="number" step="1" id="eamc-max-tp2_pct" value="60" style="width:80px;"></td></tr>
+    </tbody>
+  </table>
+  <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:12px;">
+    <div><label>Zeitraum (Tage)</label><input type="number" step="1" id="eamc-days" value="30" style="width:90px;"></div>
+    <div><label>Durchläufe (max. 1000)</label><input type="number" step="50" min="1" max="1000" id="eamc-runs" value="400" style="width:90px;"></div>
+    <div><label>Zufalls-Seed (leer = zufällig)</label><input type="number" step="1" id="eamc-seed" style="width:110px;"></div>
+    <div><label>bis Seed (leer = nur einer, max. 20 Seeds)</label><input type="number" step="1" id="eamc-seed-to" style="width:110px;"></div>
+    <div><label>Robustheits-Check: beste N ausschließen</label><input type="number" step="1" min="0" id="eamc-exclude-top-n" value="1" style="width:90px;"></div>
+    <div><label>Max. Drawdown $ (0 = egal)</label><input type="number" step="1" min="0" id="eamc-max-dd" value="0" style="width:90px;"></div>
+    <button id="btn-ea-mc" style="padding:12px 24px;">🎲 Monte-Carlo starten</button>
+  </div>
+  <div id="eamc-status" style="color:var(--text-dim); font-size:13px;"></div>
+  <div id="eamc-baseline" style="color:var(--text-dim); font-size:13px; margin-top:6px;"></div>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="eamc-lowdd-title">🧯 Geringes Risiko (nur Gewinn-Kombinationen, sortiert nach PnL / Max-Drawdown)</h3>
+  <table id="eamc-lowdd-table" style="display:none; margin-top:8px;">
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="eamc-robust-title">🛡️ Robuste Kombinationen (Training UND Test im Plus, sortiert nach Test-PnL)</h3>
+  <table id="eamc-robust-table" style="display:none; margin-top:8px;">
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="eamc-top-title">📈 Die 30 besten Kombinationen (nach Gesamt-PnL)</h3>
+  <table id="eamc-top-table" style="display:none; margin-top:8px;">
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="eamc-worst-title">📉 Die 20 schlechtesten Werte (nach PnL, unabhängig von der Trade-Anzahl)</h3>
+  <table id="eamc-worst-table" style="display:none; margin-top:8px;">
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+</div>
+</div>
+
+<div data-mode-section="ema_angle" style="display:none;">
+<h2 class="section-title">🕒 EMA Winkel Zeiteinheiten-Test (Monte-Carlo)</h2>
+<div class="panel-card">
+  <div style="font-size:13px; color:var(--text-dim); margin-bottom:12px;">
+    Testet die <b>aktuellen Einstellungen</b> oben (EMA, Winkel, Schwelle, Sofort-Signal, SL/Break-Even/TP ...) auf <b>jeder angehakten Zeiteinheit</b> und sortiert nach PnL. Alle Zeiteinheiten werden aus 1m-Kerzen gebildet und handeln im <b>selben Zeitfenster</b> (die Einlaufzeit der EMA richtet sich nach der langsamsten Zeiteinheit - bei 4h sind das einige Tage, wähle daher genug Tage). <b>Training/Test:</b> die ersten 70 % des Fensters sind „Training“, die letzten 30 % „Test“; „robust“ = in beiden im Plus, mit mindestens 3 Test-Trades. Achte auf <b>benachbarte Zeiteinheiten mit ähnlich gutem Ergebnis</b>, nicht auf einen einzelnen Ausreißer.
+  </div>
+  <div style="margin-bottom:12px;"><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="1m" checked style="width:auto;"> 1m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="3m" checked style="width:auto;"> 3m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="5m" checked style="width:auto;"> 5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="15m" checked style="width:auto;"> 15m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="30m" checked style="width:auto;"> 30m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="1h" checked style="width:auto;"> 1h</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="100m" checked style="width:auto;"> 100m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="110m" checked style="width:auto;"> 110m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="120m" checked style="width:auto;"> 120m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="130m" checked style="width:auto;"> 130m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="140m" checked style="width:auto;"> 140m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="150m" checked style="width:auto;"> 150m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="160m" checked style="width:auto;"> 160m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="170m" checked style="width:auto;"> 170m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="180m" checked style="width:auto;"> 180m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="190m" checked style="width:auto;"> 190m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="200m" checked style="width:auto;"> 200m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="210m" checked style="width:auto;"> 210m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="220m" checked style="width:auto;"> 220m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="230m" checked style="width:auto;"> 230m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="eatf-on" value="4h" checked style="width:auto;"> 4h</label>
+    <div style="margin-top:6px;"><button type="button" id="eatf-all" style="padding:4px 10px; font-size:12px;">alle</button> <button type="button" id="eatf-none" style="padding:4px 10px; font-size:12px;">keine</button></div>
+  </div>
+  <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:12px;">
+    <div><label>Zeitraum (Tage)</label><input type="number" step="1" id="eatf-days" value="30" style="width:90px;"></div>
+    <div><label>Robustheits-Check: beste N ausschließen</label><input type="number" step="1" min="0" id="eatf-exclude-top-n" value="1" style="width:90px;"></div>
+    <button id="btn-ea-tf-mc" style="padding:12px 24px;">🕒 Zeiteinheiten testen</button>
+  </div>
+  <div id="eatf-status" style="color:var(--text-dim); font-size:13px;"></div>
+  <table id="eatf-table" style="display:none; margin-top:8px;">
     <thead><tr><th class="sortable" data-key="minutes">Zeiteinheit ⇅</th><th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Test-Trades ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th><th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th><th class="sortable" data-key="robust">Robust ⇅</th><th></th></tr></thead>
     <tbody></tbody>
   </table>
@@ -6830,6 +6972,136 @@ document.getElementById('btn-gb-tf-mc').addEventListener('click', async () => {
   if (sweepSymbol === currentSymbol) btn.disabled = false;
 });
 
+const EA_MC_PARAMS = [["ema", "ea_ema_len", "EMA-Länge"], ["lookback", "ea_lookback", "Winkel über Kerzen"], ["factor", "ea_factor", "Skalierung"], ["deg", "ea_entry_deg", "Schwelle °"], ["sl_usd", "ea_sl_usd", "Stop-Loss $"], ["be_usd", "ea_be_trigger_usd", "Break-Even ab $"], ["tp_usd", "ea_tp_usd", "Take-Profit $"], ["tp1_usd", "ea_tp1_usd", "TP1 $"], ["tp2_usd", "ea_tp2_usd", "TP2 $"], ["tp3_usd", "ea_tp3_usd", "TP3 $"], ["tp1_pct", "ea_tp1_pct", "TP1 %"], ["tp2_pct", "ea_tp2_pct", "TP2 %"]];
+window.eaMcData = {lowdd: [], robust: [], top: [], worst: []};
+window.eaMcVaried = [];
+const eaMcHead = (withRatio) => EA_MC_PARAMS.filter(p => window.eaMcVaried.includes(p[1])).map(p => `<th class="sortable" data-key="${p[1]}">${p[2]} ⇅</th>`).join('')
+  + '<th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Trades Test ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th>'
+  + (withRatio ? '<th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th>' : '') + '<th></th>';
+const eaMcRowHtml = (r) => {
+  const vk = EA_MC_PARAMS.filter(p => window.eaMcVaried.includes(p[1])).map(p => p[1]);
+  const apply = {}; vk.forEach(k => { apply[k] = r[k]; });
+  return `<tr>${vk.map(k => `<td>${r[k]}</td>`).join('')}
+    <td>${r.trades}</td><td>${r.win_rate_pct}%</td>
+    <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
+    <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>
+    <td class="${r.pnl_train >= 0 ? 'green' : 'red'}">${r.pnl_train}</td>
+    <td class="${r.pnl_test >= 0 ? 'green' : 'red'}">${r.pnl_test}</td>
+    <td>${r.trades_test}</td><td>${r.max_drawdown_usd}</td>
+    ${r.pnl_dd_ratio !== undefined ? `<td>${r.pnl_dd_ratio}</td>` : ''}
+    ${applyBtn(apply)}
+  </tr>`;
+};
+const eaMcKinds = ['lowdd', 'robust', 'top', 'worst'];
+document.getElementById('btn-ea-mc').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-ea-mc');
+  const statusEl = document.getElementById('eamc-status');
+  const baseEl = document.getElementById('eamc-baseline');
+  const sweepSymbol = currentSymbol;
+  const vary = {};
+  EA_MC_PARAMS.forEach(p => {
+    if (document.getElementById(`eamc-on-${p[0]}`).checked) {
+      vary[p[0]] = [parseFloat(document.getElementById(`eamc-min-${p[0]}`).value), parseFloat(document.getElementById(`eamc-max-${p[0]}`).value)];
+    }
+  });
+  if (!Object.keys(vary).length) { statusEl.innerText = '❌ Bitte mindestens einen Wert zum Variieren anhaken.'; return; }
+  const payload = {
+    strategy: 'ea', vary, days: parseInt(document.getElementById('eamc-days').value) || 60,
+    runs: parseInt(document.getElementById('eamc-runs').value) || 200,
+    seed: document.getElementById('eamc-seed').value,
+    exclude_top_n: parseInt(document.getElementById('eamc-exclude-top-n').value) || 0,
+    max_dd_usd: parseFloat(document.getElementById('eamc-max-dd').value) || 0,
+    config: buildConfigPayload(),
+  };
+  btn.disabled = true;
+  eaMcKinds.forEach(k => { document.getElementById(`eamc-${k}-table`).style.display = 'none'; document.getElementById(`eamc-${k}-title`).style.display = 'none'; });
+  baseEl.innerText = '';
+  statusEl.innerText = `⏳ Lade Kerzen und teste die Zufalls-Kombinationen...`;
+  try {
+    const s1 = parseInt(payload.seed), s2 = parseInt(document.getElementById('eamc-seed-to').value);
+    const seeds = (!isNaN(s1) && !isNaN(s2) && s2 > s1) ? Array.from({length: Math.min(s2 - s1 + 1, 20)}, (_, i) => s1 + i) : [payload.seed];
+    let data = null;
+    for (let si = 0; si < seeds.length; si++) {
+      if (seeds.length > 1) statusEl.innerText = `⏳ Seed ${seeds[si]} (${si + 1} von ${seeds.length})...`;
+      const res = await fetch(`/api/gb_mc?symbol=${sweepSymbol}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...payload, seed: seeds[si]})});
+      const d = await res.json();
+      if (sweepSymbol !== currentSymbol) return;
+      if (d.error) { data = d; break; }
+      data = si === 0 ? d : wdMergeMc(data, d);
+    }
+    if (seeds.length > 1 && data && !data.error) data.note = `Seeds ${seeds[0]} bis ${seeds[seeds.length - 1]} zusammengeführt (Listen = die besten über alle Seeds, doppelte Kombinationen entfernt). ` + (data.note || '');
+    if (data.error) {
+      statusEl.innerText = `❌ ${data.error}`;
+    } else {
+      statusEl.innerText = `${data.combos_tested} von ${data.combos_requested} Kombinationen getestet auf ${data.candles_processed} Kerzen (${data.actual_days_covered} Tage geladen, getestet wird das Fenster der letzten ${data.usable_days} Tage - der Rest ist Einlaufzeit; ${data.resolution}, Ausstieg ${data.exit_mode}) - ${data.profitable_pct}% der Kombinationen (mit mind. ${data.min_reliable_trades} Trades) im Plus, Median ${data.median_pnl_usd} $. Test = letzte ${data.test_fraction_pct}% des Zeitraums. ${data.note ? data.note + ' ' : ''}Robust (Training UND Test im Plus): ${data.robust_count}. Gewinn-Kombinationen${data.max_dd_limit > 0 ? ' mit Max-DD ≤ ' + data.max_dd_limit + ' $' : ''}: ${data.lowdd_count}.`;
+      const b = data.baseline;
+      baseEl.innerText = `Referenz (aktuelle Einstellungen): ${b.trades} Trades, PnL ${b.total_pnl_usd} $ (Training ${b.pnl_train} / Test ${b.pnl_test}), Max DD ${b.max_drawdown_usd} $`;
+      window.eaMcVaried = data.varied || [];
+      window.eaMcData = {lowdd: data.lowdd_results || [], robust: data.robust_results || [], top: data.results || [], worst: data.worst_results || []};
+      eaMcKinds.forEach(k => {
+        document.querySelector(`#eamc-${k}-table thead`).innerHTML = `<tr>${eaMcHead(k === 'lowdd')}</tr>`;
+        makeSortableTable(`eamc-${k}-table`, () => window.eaMcData[k], eaMcRowHtml)();
+        if (window.eaMcData[k].length) {
+          document.getElementById(`eamc-${k}-table`).style.display = '';
+          document.getElementById(`eamc-${k}-title`).style.display = '';
+        }
+      });
+    }
+  } catch (e) {
+    if (sweepSymbol !== currentSymbol) return;
+    statusEl.innerText = `❌ Fehler: ${e}`;
+  }
+  if (sweepSymbol === currentSymbol) btn.disabled = false;
+});
+
+const eaTfRowHtml = (r) => `<tr${r.current ? ' style="outline:1px solid #1fcf6e;"' : ''}>
+    <td>${r.resolution}${r.current ? ' (aktuell)' : ''}</td><td>${r.trades}</td><td>${r.win_rate_pct}%</td>
+    <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
+    <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>
+    <td class="${r.pnl_train >= 0 ? 'green' : 'red'}">${r.pnl_train}</td>
+    <td class="${r.pnl_test >= 0 ? 'green' : 'red'}">${r.pnl_test}</td>
+    <td>${r.trades_test}</td><td>${r.max_drawdown_usd}</td><td>${r.pnl_dd_ratio === null || r.pnl_dd_ratio === undefined ? '-' : r.pnl_dd_ratio}</td>
+    <td>${r.robust ? '✅' : '–'}</td>
+    ${applyBtn({ea_resolution: r.resolution})}
+  </tr>`;
+window.eaTfData = [];
+const eaTfRender = makeSortableTable('eatf-table', () => window.eaTfData, eaTfRowHtml);
+document.getElementById('eatf-all').addEventListener('click', () => document.querySelectorAll('.eatf-on').forEach(e => { e.checked = true; }));
+document.getElementById('eatf-none').addEventListener('click', () => document.querySelectorAll('.eatf-on').forEach(e => { e.checked = false; }));
+document.getElementById('btn-ea-tf-mc').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-ea-tf-mc');
+  const statusEl = document.getElementById('eatf-status');
+  const tableEl = document.getElementById('eatf-table');
+  const sweepSymbol = currentSymbol;
+  const resolutions = Array.from(document.querySelectorAll('.eatf-on')).filter(e => e.checked).map(e => e.value);
+  if (!resolutions.length) { statusEl.innerText = '❌ Bitte mindestens eine Zeiteinheit anhaken.'; return; }
+  const payload = {
+    strategy: 'ea', mode: 'tf', resolutions, days: parseInt(document.getElementById('eatf-days').value) || 30,
+    exclude_top_n: parseInt(document.getElementById('eatf-exclude-top-n').value) || 0,
+    config: buildConfigPayload(),
+  };
+  btn.disabled = true;
+  tableEl.style.display = 'none';
+  statusEl.innerText = `⏳ Lade 1m-Kerzen und teste ${resolutions.length} Zeiteinheiten...`;
+  try {
+    const res = await fetch(`/api/gb_mc?symbol=${sweepSymbol}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    const d = await res.json();
+    if (sweepSymbol !== currentSymbol) return;
+    if (d.error) {
+      statusEl.innerText = `❌ ${d.error}`;
+    } else {
+      statusEl.innerText = `${d.tested} von ${d.requested} Zeiteinheiten getestet (${d.days_loaded} Tage geladen, getestet wird das Fenster der letzten ${d.window_days} Tage - der Rest ist Einlaufzeit; Test = letzte ${d.test_fraction_pct}%, ${d.robust_count} robust). ${d.note || ''}`;
+      window.eaTfData = d.results || [];
+      eaTfRender();
+      if (window.eaTfData.length) tableEl.style.display = '';
+    }
+  } catch (e) {
+    if (sweepSymbol !== currentSymbol) return;
+    statusEl.innerText = `❌ Fehler: ${e}`;
+  }
+  if (sweepSymbol === currentSymbol) btn.disabled = false;
+});
+
 const PV_MC_PARAMS = [["left", "pv_left", "Pivot links"], ["right", "pv_right", "Pivot rechts"], ["buffer", "pv_buffer_pct", "Puffer %"], ["be_usd", "pv_be_trigger_usd", "Break-Even ab $"], ["sl_usd", "pv_sl_usd", "Stop-Loss $"], ["tp_usd", "pv_tp_usd", "Take-Profit $"], ["tp1_usd", "pv_tp1_usd", "TP1 $"], ["tp2_usd", "pv_tp2_usd", "TP2 $"], ["tp3_usd", "pv_tp3_usd", "TP3 $"], ["tp1_pct", "pv_tp1_pct", "TP1 %"], ["tp2_pct", "pv_tp2_pct", "TP2 %"]];
 window.pvMcData = {lowdd: [], robust: [], top: [], worst: []};
 window.pvMcVaried = [];
@@ -7796,6 +8068,18 @@ async function refresh() {
     document.getElementById('gg_direction').value = data.config.gg_direction || 'both';
     document.getElementById('gg_level').value = data.config.gg_level === 'yellow' ? 'yellow' : 'green';
     document.getElementById('gg_resolution').value = data.config.gg_resolution || '1m';
+    ['ea_ema_len', 'ea_lookback', 'ea_factor', 'ea_entry_deg', 'ea_atr_len', 'ea_exit_deg', 'ea_sl_usd', 'ea_tp_usd', 'ea_tp1_usd', 'ea_tp2_usd', 'ea_tp3_usd', 'ea_tp1_pct', 'ea_tp2_pct', 'ea_be_trigger_usd', 'ea_be_plus_usd'].forEach(id => {
+      const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id];
+    });
+    document.getElementById('ea_resolution').value = data.config.ea_resolution || '5m';
+    document.getElementById('ea_direction').value = data.config.ea_direction || 'both';
+    document.getElementById('ea_invert').value = String(data.config.ea_invert).toLowerCase() === 'true' ? 'true' : 'false';
+    document.getElementById('ea_exit_mode').value = data.config.ea_exit_mode || 'flip';
+    document.getElementById('ea_instant').value = String(data.config.ea_instant).toLowerCase() === 'false' ? 'false' : 'true';
+    document.getElementById('ea_always_in').value = data.config.ea_always_in || 'off';
+    document.getElementById('ea_tp_mode').value = data.config.ea_tp_mode === 'partial' ? 'partial' : 'single';
+    document.getElementById('ea_be_after_tp1').value = String(data.config.ea_be_after_tp1).toLowerCase() === 'false' ? 'false' : 'true';
+    document.getElementById('ea_sl_to_tp1_on_tp2').value = String(data.config.ea_sl_to_tp1_on_tp2).toLowerCase() === 'false' ? 'false' : 'true';
     document.getElementById('gb_only_flip').value = String(data.config.gb_only_flip !== false);
     document.getElementById('gb_instant').value = String(data.config.gb_instant !== false);
     document.getElementById('gb_sl_line').value = String(!!data.config.gb_sl_line);
@@ -8405,6 +8689,30 @@ function buildConfigPayload() {
     gg_min_profit_usd: parseFloat(document.getElementById('gg_min_profit_usd').value) || 0,
     gg_sl_usd: parseFloat(document.getElementById('gg_sl_usd').value) || 0,
     gg_resolution: document.getElementById('gg_resolution').value,
+    ea_resolution: document.getElementById('ea_resolution').value,
+    ea_ema_len: parseInt(document.getElementById('ea_ema_len').value) || 9,
+    ea_lookback: parseInt(document.getElementById('ea_lookback').value) || 3,
+    ea_factor: parseFloat(document.getElementById('ea_factor').value) || 10,
+    ea_entry_deg: parseFloat(document.getElementById('ea_entry_deg').value) || 75,
+    ea_exit_deg: parseFloat(document.getElementById('ea_exit_deg').value) || 0,
+    ea_atr_len: parseInt(document.getElementById('ea_atr_len').value) || 14,
+    ea_direction: document.getElementById('ea_direction').value,
+    ea_invert: document.getElementById('ea_invert').value,
+    ea_exit_mode: document.getElementById('ea_exit_mode').value,
+    ea_sl_usd: parseFloat(document.getElementById('ea_sl_usd').value) || 0,
+    ea_tp_usd: parseFloat(document.getElementById('ea_tp_usd').value) || 0,
+    ea_instant: document.getElementById('ea_instant').value,
+    ea_always_in: document.getElementById('ea_always_in').value,
+    ea_tp_mode: document.getElementById('ea_tp_mode').value,
+    ea_tp1_usd: parseFloat(document.getElementById('ea_tp1_usd').value) || 0,
+    ea_tp2_usd: parseFloat(document.getElementById('ea_tp2_usd').value) || 0,
+    ea_tp3_usd: parseFloat(document.getElementById('ea_tp3_usd').value) || 0,
+    ea_tp1_pct: parseFloat(document.getElementById('ea_tp1_pct').value) || 33,
+    ea_tp2_pct: parseFloat(document.getElementById('ea_tp2_pct').value) || 33,
+    ea_be_trigger_usd: parseFloat(document.getElementById('ea_be_trigger_usd').value) || 0,
+    ea_be_plus_usd: parseFloat(document.getElementById('ea_be_plus_usd').value) || 0,
+    ea_be_after_tp1: document.getElementById('ea_be_after_tp1').value,
+    ea_sl_to_tp1_on_tp2: document.getElementById('ea_sl_to_tp1_on_tp2').value,
     gb_ema_len: parseInt(document.getElementById('gb_ema_len').value) || 9,
     gb_only_flip: document.getElementById('gb_only_flip').value === 'true',
     gb_instant: document.getElementById('gb_instant').value === 'true',
@@ -8987,7 +9295,7 @@ async def handle_config_update(request):
                 "er_tp1_close_pct", "er_tp2_close_pct", "er_sl_to_breakeven_on_tp1", "er_sl_to_tp1_on_tp2", "er_sl_cooldown_seconds",
                 "dv_resolution", "dv_sens", "dv_direction_mode", "dv_exit_mode", "dv_sl_usd", "dv_tp_usd", "dv_trail_usd", "dv_invert", "zl_resolution", "zl_length", "zl_mult", "zl_entry_mode", "zl_direction_mode", "zl_adx_min", "zl_adx_len", "zl_adx_directional", "zl_be_usd", "zl_trail_usd", "zl_trail_start_usd", "zl_ema_on", "zl_ema_len", "zl_ema_tf", "zl_invert", "zl_wf_on", "zl_wf_zone", "zl_wf_bars", "zl_exit_mode",
                 "zl_flip_on_exit", "zl_sl_mode", "zl_sl_trail", "zl_sl_usd", "zl_tp1_usd", "zl_tp1_pct", "zl_tp2_usd", "zl_tp2_pct",
-                "dv_sl_cooldown_seconds", "gg_direction", "gg_level", "gg_fine_shift", "gg_width", "gg_max_entries", "gg_min_profit_usd", "gg_sl_usd", "gg_resolution", "gb_resolution", "gb_level", "gb_invert", "gb_wf_on", "gb_wf_tf", "gb_wf_line", "gb_wf_n1", "gb_wf_n2", "gb_wf_sig", "gb_wf_scale", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_always_in", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
+                "dv_sl_cooldown_seconds", "ea_instant", "ea_always_in", "ea_tp_mode", "ea_tp1_usd", "ea_tp2_usd", "ea_tp3_usd", "ea_tp1_pct", "ea_tp2_pct", "ea_be_trigger_usd", "ea_be_plus_usd", "ea_be_after_tp1", "ea_sl_to_tp1_on_tp2", "ea_resolution", "ea_ema_len", "ea_lookback", "ea_factor", "ea_entry_deg", "ea_exit_deg", "ea_atr_len", "ea_exit_mode", "ea_direction", "ea_invert", "ea_sl_usd", "ea_tp_usd", "gg_direction", "gg_level", "gg_fine_shift", "gg_width", "gg_max_entries", "gg_min_profit_usd", "gg_sl_usd", "gg_resolution", "gb_resolution", "gb_level", "gb_invert", "gb_wf_on", "gb_wf_tf", "gb_wf_line", "gb_wf_n1", "gb_wf_n2", "gb_wf_sig", "gb_wf_scale", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_always_in", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
                 "vc_resolution","vc_ema_len","vc_source","vc_anchor","vc_band_mult","vc_band_volume","vc_direction_mode","vc_sl_buffer_pct","vc_be_pct","vc_tp_mode","vc_tp_usd","vc_wa_tf","vc_wa_src","vc_wa_n1","vc_wa_n2","vc_wa_sig_len","vc_wa_wave_scale","vc_wa_zone","vc_tp1_on","vc_tp1_rr","vc_tp1_pct","vc_adx_min","vc_adx_len","vc_adx_directional","vc_cross_min_pct","vc_cross_confirm","rlm_resolution","rlm_swing_len","rlm_level_tol","rlm_min_touches","rlm_half_life","rlm_levels_per_side","rlm_min_score","rlm_reject_clv","rlm_cooldown","rlm_sl_usd","rlm_tp_usd","rlm_atr_len","rlm_tp1_r","rlm_tp2_r","rlm_tp3_r","rlm_tp1_close_pct","rlm_tp2_close_pct","rlm_direction_mode","rlm_candle_type","rlm_trend_filter","rlm_trend_tf","rlm_trend_mode","rlm_trend_ilen","rlm_trend_slen","rlm_sl_mode","rlm_be_after_tp1","rlm_reverse",
                 "tfl_resolution", "tfl_trend_tf", "tfl_trend_mode", "tfl_trend_ilen", "tfl_trend_slen", "tfl_direction_mode", "tfl_tp_usd", "tfl_sl_usd", "tfl_max_entries", "tfl_flip_mode",
                 "pm_resolution", "pm_len", "pm_long", "pm_short", "pm_direction_mode", "pm_sl_usd", "pm_tp_usd", "pm_trail_usd", "pm_sl_cooldown_seconds",
@@ -9119,6 +9427,7 @@ async def handle_wa_live_chart(request):
     is_ar = cfg.get("entry_mode") == "auction_trend"
     is_gb = cfg.get("entry_mode") == "green_block"
     is_gg = cfg.get("entry_mode") == "green_grid"
+    is_ea = cfg.get("entry_mode") == "ema_angle"
     is_pv = cfg.get("entry_mode") == "pivot_reversal"
     is_lb = cfg.get("entry_mode") == "lsob"
     is_tfl = cfg.get("entry_mode") == "trendfolge"
@@ -9129,7 +9438,7 @@ async def handle_wa_live_chart(request):
     tf = request.query.get("tf", "")
     SUBMIN = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "45s": 45}
     if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN:
-        tf = cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
+        tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
         if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
             tf = "5m"
     if tf in SUBMIN:
@@ -9165,6 +9474,9 @@ async def handle_wa_live_chart(request):
     elif is_ar:
         from auction import ar_chart_payload
         payload = await asyncio.to_thread(ar_chart_payload, ts, o, h, l, c, cfg, 1000)
+    elif is_ea:
+        from greenblock import ea_chart_payload
+        payload = await asyncio.to_thread(ea_chart_payload, ts, o, h, l, c, cfg, 1000)
     elif is_gg:
         from greenblock import gg_chart_payload
         payload = await asyncio.to_thread(gg_chart_payload, ts, o, h, l, c, cfg, 1000)
@@ -9371,6 +9683,9 @@ async def handle_backtest(request):
         if entry_mode == "green_grid":
             from greenblock import run_gg_backtest
             _bt_job = run_gg_backtest(symbol, cfg, days, exclude_top_n)
+        elif entry_mode == "ema_angle":
+            from greenblock import run_ea_backtest
+            _bt_job = run_ea_backtest(symbol, cfg, days, exclude_top_n)
         else:
             _bt_job = run_backtest(symbol, entry_mode, cfg, days, exclude_top_n)
         result = await asyncio.wait_for(
@@ -9836,6 +10151,19 @@ async def handle_gb_montecarlo(request):
     overrides = body.get("config")
     if isinstance(overrides, dict):
         cfg.update({k: v for k, v in overrides.items() if k in cfg})
+    if body.get("strategy") == "ea":   # EMA Winkel: Monte-Carlo der Werte bzw. der Zeiteinheiten
+        from greenblock import run_ea_montecarlo, run_ea_tf_montecarlo
+        try:
+            if body.get("mode") == "tf":
+                result = await asyncio.wait_for(run_ea_tf_montecarlo(symbol, cfg, days, [str(x) for x in (body.get("resolutions") or [])], exclude_top_n), timeout=BACKTEST_TIMEOUT_SECONDS)
+            else:
+                result = await asyncio.wait_for(run_ea_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n, seed, max_dd_usd), timeout=BACKTEST_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            return web.json_response({"error": "EMA-Winkel-Test abgebrochen (Zeitlimit) - weniger Durchläufe, kürzeren Zeitraum oder weniger Zeiteinheiten wählen."}, status=504)
+        except Exception as e:
+            debug_log(f"⚠️ [{symbol}] EMA-Winkel-Monte-Carlo fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
+            return web.json_response({"error": f"Monte-Carlo fehlgeschlagen: {e}"}, status=500)
+        return web.json_response(result)
     if body.get("mode") == "tf":   # Zeiteinheiten-Test (gleiche Einstellungen auf mehreren Zeiteinheiten)
         from greenblock import run_gb_tf_montecarlo
         try:

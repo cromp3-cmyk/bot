@@ -539,6 +539,10 @@ async def gb_poll_loop(symbol):
     while True:
         try:
             cfg = b["config"]
+            if cfg["entry_mode"] == "ema_angle":      # eigene Strategie "EMA Winkel"
+                await ea_step(symbol)
+                await asyncio.sleep(1.0)
+                continue
             if cfg["entry_mode"] == "green_grid":     # eigene Strategie "Green Block Grid" (live: Kurs-Beruehrung der Zonen)
                 await gg_step(symbol)
                 await asyncio.sleep(1.0)
@@ -1322,6 +1326,805 @@ def gg_chart_payload(ts, o, h, l, c, cfg, max_bars=1000):
                 if lvl > 0 and abs(lvl - last) <= max_dst:
                     boxes.append({"kind": "long", "state": "open", "armed": False, "t1": t1, "t2": t2, "top": lvl + half, "bottom": lvl - half})
     return {"candles": candles, "wt1": [], "wt2": [], "markers": [], "levels": [], "boxes": boxes, "gb_lines": [],
+            "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": n}
+
+
+
+# ============================================================================
+# EMA WINKEL (entry_mode "ema_angle", Config-Praefix ea_*) - eigene Strategie, aus dem Pine-Indikator "EMA Winkel Indikator"
+# ============================================================================
+# Steigung der EMA ueber X Kerzen, in ATR gemessen, als Winkel in Grad. LONG wenn der Winkel die Schwelle (z.B. 75 Grad) von unten kreuzt,
+# SHORT wenn er -Schwelle von oben kreuzt. Schnelle Wechsel ("Sofort": schon waehrend der laufenden Kerze), fester SL, Break-Even,
+# Ein-TP oder Teil-TPs (TP1/TP2/TP3, SL auf Einstieg nach TP1, SL auf TP1 nach TP2), "Immer im Trade", Monte-Carlo (Werte + Zeiteinheiten).
+EA_RES_OK = GB_TF_LIST
+
+
+def _ea_params(cfg):
+    ex = cfg.get("ea_exit_mode", "flip")
+    d = cfg.get("ea_direction", "both")
+    tm = cfg.get("ea_tp_mode", "single")
+    al = cfg.get("ea_always_in", "off")
+    return {
+        "ema": max(1, min(500, int(_fl(cfg, "ea_ema_len", 9)))),
+        "lookback": max(1, min(100, int(_fl(cfg, "ea_lookback", 3)))),
+        "factor": max(0.1, _fl(cfg, "ea_factor", 10.0)),
+        "deg": max(1.0, min(89.0, _fl(cfg, "ea_entry_deg", 75.0))),
+        "exit_deg": max(-89.0, min(89.0, _fl(cfg, "ea_exit_deg", 0.0))),
+        "atr": max(1, min(200, int(_fl(cfg, "ea_atr_len", 14)))),
+        "exit_mode": ex if ex in ("flip", "angle", "sltp_only") else "flip",
+        "direction": d if d in ("both", "long", "short") else "both",
+        "invert": str(cfg.get("ea_invert", "false")).lower() in ("1", "true", "yes", "on"),
+        "instant": str(cfg.get("ea_instant", "true")).lower() in ("1", "true", "yes", "on"),
+        "always": al if al in ("off", "sl", "all") else "off",
+        "sl_usd": max(0.0, _fl(cfg, "ea_sl_usd", 0.0)), "tp_usd": max(0.0, _fl(cfg, "ea_tp_usd", 0.0)),
+        "tp_mode": tm if tm in ("single", "partial") else "single",
+        "tp1_usd": max(0.0, _fl(cfg, "ea_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "ea_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "ea_tp3_usd", 15.0)),
+        "tp1_pct": max(1.0, min(100.0, _fl(cfg, "ea_tp1_pct", 33))), "tp2_pct": max(1.0, min(100.0, _fl(cfg, "ea_tp2_pct", 33))),
+        "be_usd": max(0.0, _fl(cfg, "ea_be_trigger_usd", 0.0)), "be_plus": max(0.0, _fl(cfg, "ea_be_plus_usd", 0.0)),
+        "be": str(cfg.get("ea_be_after_tp1", "true")).lower() in ("1", "true", "yes", "on"),
+        "sl_to_tp1": str(cfg.get("ea_sl_to_tp1_on_tp2", "true")).lower() in ("1", "true", "yes", "on"),
+        "sl_line": False, "sl_line_buf": 0.0, "fine": 0, "div": 10.0,        # damit _gb_levels/_gb_ladder wiederverwendet werden koennen
+    }
+
+
+def _ea_warm(p):
+    return max(p["atr"], p["lookback"]) + p["ema"] * 3 + 5
+
+
+def ea_series(h, l, c, p):
+    """Winkel in Grad je Kerze (None solange nicht berechenbar), EMA und ATR. Pine: ta.ema (Start = erster Wert), ta.atr = RMA(TR)."""
+    n = len(c)
+    ema = _ema(c, p["ema"])
+    tr = [h[0] - l[0]] + [max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])) for i in range(1, n)]
+    atr, k = [None] * n, p["atr"]
+    if n >= k:
+        atr[k - 1] = sum(tr[:k]) / k
+        for i in range(k, n):
+            atr[i] = (atr[i - 1] * (k - 1) + tr[i]) / k
+    ang = [None] * n
+    lb = p["lookback"]
+    for i in range(lb, n):
+        a = atr[i]
+        if a is None or a <= 0:
+            continue
+        ang[i] = math.degrees(math.atan((ema[i] - ema[i - lb]) / lb / a * p["factor"]))
+    return ang, ema, atr
+
+
+def ea_signals(h, l, c, p):
+    """Signale auf Kerzenschluss: buy/sell (Kreuzung +/-Schwelle) und Winkel-Ausstiege xl/xs."""
+    n = len(c)
+    ang, ema, atr = ea_series(h, l, c, p)
+    buy, sell, xl, xs = [False] * n, [False] * n, [False] * n, [False] * n
+    for i in range(max(1, _ea_warm(p)), n):
+        a0, a1 = ang[i - 1], ang[i]
+        if a0 is None or a1 is None:
+            continue
+        buy[i] = a0 <= p["deg"] < a1
+        sell[i] = a0 >= -p["deg"] > a1
+        xl[i] = a0 >= p["exit_deg"] > a1
+        xs[i] = a0 <= -p["exit_deg"] < a1
+    return buy, sell, xl, xs, ang, ema
+
+
+def _ea_hyp(p, ema_prev, atr_prev, ema_lb, c_prev, o_i, price):
+    """Winkel, falls die LAUFENDE Kerze (Open o_i) jetzt bei 'price' schliessen wuerde (Hoch/Tief nur aus Open und Preis - vorsichtig)."""
+    a = 2.0 / (p["ema"] + 1)
+    e = a * price + (1 - a) * ema_prev
+    hi, lo = max(o_i, price), min(o_i, price)
+    tr = max(hi - lo, abs(hi - c_prev), abs(lo - c_prev))
+    k = p["atr"]
+    at = (atr_prev * (k - 1) + tr) / k
+    if at <= 0:
+        return None
+    return math.degrees(math.atan((e - ema_lb) / p["lookback"] / at * p["factor"]))
+
+
+def _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, thr, up):
+    """Kurs, bei dem die laufende Kerze i den Winkel ueber thr (up=True) bzw. unter thr (up=False) bringt; None = keine Kreuzung.
+    bound_px = aeusserster Kurs der Kerze in diese Richtung (Hoch bzw. Tief) bzw. der Live-Preis."""
+    prev = ang[i - 1] if i >= 1 else None
+    if prev is None or i - p["lookback"] < 0 or atr[i - 1] is None:
+        return None
+    args = (p, ema[i - 1], atr[i - 1], ema[i - p["lookback"]], c[i - 1], o_i)
+    if up:
+        if prev > thr:
+            return None
+        f = _ea_hyp(*args, bound_px)
+        if f is None or f <= thr:
+            return None
+        near = min(o_i, c[i - 1])
+        f0 = _ea_hyp(*args, near)
+        if f0 is not None and f0 > thr:
+            return near
+        lo_b, hi_b = near, bound_px
+        for _ in range(40):
+            mid = (lo_b + hi_b) / 2
+            fm = _ea_hyp(*args, mid)
+            if fm is not None and fm > thr:
+                hi_b = mid
+            else:
+                lo_b = mid
+        return hi_b
+    if prev < thr:
+        return None
+    f = _ea_hyp(*args, bound_px)
+    if f is None or f >= thr:
+        return None
+    near = max(o_i, c[i - 1])
+    f0 = _ea_hyp(*args, near)
+    if f0 is not None and f0 < thr:
+        return near
+    lo_b, hi_b = bound_px, near
+    for _ in range(40):
+        mid = (lo_b + hi_b) / 2
+        fm = _ea_hyp(*args, mid)
+        if fm is not None and fm < thr:
+            lo_b = mid
+        else:
+            hi_b = mid
+    return lo_b
+
+
+def _ea_cross_price(p, direction, ema, atr, c, ang, i, o_i, bound_px):
+    """Einstiegs-Kreuzung: long = Winkel ueber +Schwelle, short = Winkel unter -Schwelle."""
+    if direction == "long":
+        return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, p["deg"], True)
+    return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, -p["deg"], False)
+
+
+def _ea_exit_cross(p, kind, ema, atr, c, ang, i, o_i, bound_px):
+    """Ausstiegs-Kreuzung: kind "fall" (xl: Winkel faellt unter die Ausstiegs-Schwelle) oder "rise" (xs: Winkel steigt ueber minus Ausstiegs-Schwelle)."""
+    if kind == "fall":
+        return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, p["exit_deg"], False)
+    return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, -p["exit_deg"], True)
+
+
+def ea_signals_instant(o, h, l, c, p):
+    """Sofort-Signale fuer den Backtest: je Kerze der Kurs, bei dem der Winkel waehrend der Kerze die Schwelle kreuzt (Einstieg UND Winkel-Ausstieg)."""
+    n = len(c)
+    ang, ema, atr = ea_series(h, l, c, p)
+    buy, sell, px = [False] * n, [False] * n, [None] * n
+    xl, xs, xl_px, xs_px = [False] * n, [False] * n, [None] * n, [None] * n
+    for i in range(max(1, _ea_warm(p)), n):
+        up = _ea_cross_price(p, "long", ema, atr, c, ang, i, o[i], h[i])
+        dn = _ea_cross_price(p, "short", ema, atr, c, ang, i, o[i], l[i])
+        if up is not None and dn is not None:       # beides in einer Kerze: was zuerst kommt (bullisch Open->Tief->Hoch)
+            if c[i] >= o[i]:
+                up = None
+            else:
+                dn = None
+        if up is not None:
+            buy[i], px[i] = True, up
+        elif dn is not None:
+            sell[i], px[i] = True, dn
+        fx = _ea_exit_cross(p, "fall", ema, atr, c, ang, i, o[i], l[i])
+        rx = _ea_exit_cross(p, "rise", ema, atr, c, ang, i, o[i], h[i])
+        if fx is not None:
+            xl[i], xl_px[i] = True, fx
+        if rx is not None:
+            xs[i], xs_px[i] = True, rx
+    return buy, sell, px, xl, xs, xl_px, xs_px, ang, ema
+
+
+def _ea_allowed(direction, p):
+    return p["direction"] == "both" or p["direction"] == direction
+
+
+def _ea_angle_exit(direction, xl_i, xs_i, invert):
+    """Winkel-Ausstieg: normal endet ein Long, wenn der Winkel zurueckfaellt (xl), ein Short, wenn er zurueckkommt (xs); invertiert umgekehrt."""
+    return bool(xl_i) if ((direction == "long") != invert) else bool(xs_i)
+
+
+def _ea_clear_levels(st):
+    st["ea_sl_price"] = None
+    st["ea_tp_price"] = None
+    st["ea_tps"] = []
+    st["ea_tp_pcts"] = []
+    st["ea_tp_done"] = 0
+    st["ea_be"] = False
+
+
+def _ea_reset_state(st):
+    _ea_clear_levels(st)
+    st["ea_last_ts"] = None
+    st["ea_handled"] = []
+
+
+def _ea_set_levels(st, cfg, target, price):
+    entry = st.get("avg_entry_price") or price
+    size = st.get("total_coin_size") or 0
+    p = _ea_params(cfg)
+    st["ea_sl_price"], st["ea_tp_price"] = _gb_levels(target, entry, size, p)
+    lad = _gb_ladder(target, entry, size, p)
+    st["ea_tps"], st["ea_tp_pcts"], st["ea_tp_done"], st["ea_be"] = [x[0] for x in lad], [x[1] for x in lad], 0, False
+
+
+async def _ea_reenter(symbol, closed_dir, price, kind):
+    """"Immer im Trade": nach SL/Break-Even (kind="sl") bzw. TP (kind="tp") sofort in die Gegenrichtung."""
+    b = BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    p = _ea_params(cfg)
+    if p["always"] == "off" or (p["always"] == "sl" and kind != "sl") or not cfg.get("bot_active") or st["position"] is not None:
+        return
+    opp = "short" if closed_dir == "long" else "long"
+    if not _ea_allowed(opp, p):
+        return
+    debug_log(f"⚡ [{symbol}] EMA Winkel immer im Trade: {closed_dir.upper()} beendet -> sofort {opp.upper()} @ {price}")
+    await execute_entry(symbol, opp, price, is_add_on=False)
+    if st["position"] is not None:
+        _ea_clear_levels(st)
+        _ea_set_levels(st, cfg, opp, price)
+
+
+async def _ea_sl_tp(symbol, price):
+    b = BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    pos = st["position"]
+    if pos is None or price is None:
+        return
+    p = _ea_params(cfg)
+    sl, tp = st.get("ea_sl_price"), st.get("ea_tp_price")
+    if sl is not None and ((pos == "long" and price <= sl) or (pos == "short" and price >= sl)):
+        prot = st.get("ea_be")
+        reason = "SL-TP1" if prot == "tp1" else "BREAKEVEN" if prot else "SL"
+        debug_log(f"🚪 [{symbol}] EMA Winkel {reason}: {pos.upper()} @ {price} (Ziel war {round(sl, 6)})")
+        await execute_exit(symbol, price, f"EA-{reason}")
+        if st["position"] is None:
+            _ea_clear_levels(st)
+            await _ea_reenter(symbol, pos, price, "sl")
+        return
+    if p["be_usd"] > 0 and not st.get("ea_be") and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
+        entry_, size_ = st["avg_entry_price"], st["total_coin_size"]
+        pnl_ = ((price - entry_) if pos == "long" else (entry_ - price)) * size_
+        be_px = _gb_be_px(pos, entry_, size_, p)
+        if pnl_ >= p["be_usd"] and _better(pos, st.get("ea_sl_price"), be_px):
+            st["ea_sl_price"], st["ea_be"] = be_px, "be"
+            debug_log(f"📡 [{symbol}] EMA Winkel: {round(pnl_, 2)} $ Gewinn erreicht (Ziel {p['be_usd']:g} $) - SL auf Break-Even {round(be_px, 6)}")
+    tps = st.get("ea_tps") or []
+    if tps:
+        pcts = st.get("ea_tp_pcts") or []
+        done = int(st.get("ea_tp_done") or 0)
+        while done < len(tps) and ((pos == "long" and price >= tps[done]) or (pos == "short" and price <= tps[done])):
+            pct = pcts[done] if done < len(pcts) else 100.0
+            if done == len(tps) - 1 or pct >= 99.5:
+                debug_log(f"🎯 [{symbol}] EMA Winkel TP{done + 1} (Rest): {pos.upper()} @ {price}")
+                await execute_exit(symbol, price, f"EA-TP{done + 1}")
+                if st["position"] is None:
+                    _ea_clear_levels(st)
+                    await _ea_reenter(symbol, pos, price, "tp")
+                return
+            if not await execute_partial_exit(symbol, price, pct / 100.0, f"EA-TP{done + 1}"):
+                return
+            done += 1
+            st["ea_tp_done"] = done
+            debug_log(f"📡 [{symbol}] EMA Winkel TP{done} erreicht - {pct:g}% geschlossen")
+            be_px = _gb_be_px(pos, st["avg_entry_price"], st.get("total_coin_size") or 0, p) if st.get("avg_entry_price") else None
+            if done == 1 and p["be"] and be_px is not None and _better(pos, st.get("ea_sl_price"), be_px):
+                st["ea_sl_price"], st["ea_be"] = be_px, "be"
+                debug_log(f"📡 [{symbol}] EMA Winkel TP1 erreicht - SL auf Break-Even")
+            elif done == 2 and p["sl_to_tp1"] and _better(pos, st.get("ea_sl_price"), tps[0]):
+                st["ea_sl_price"], st["ea_be"] = tps[0], "tp1"
+                debug_log(f"📡 [{symbol}] EMA Winkel TP2 erreicht - SL auf TP1")
+        return
+    if tp is not None and ((pos == "long" and price >= tp) or (pos == "short" and price <= tp)):
+        debug_log(f"🎯 [{symbol}] EMA Winkel TP: {pos.upper()} @ {price} (Ziel war {round(tp, 6)})")
+        await execute_exit(symbol, price, "EA-TP")
+        if st["position"] is None:
+            _ea_clear_levels(st)
+            await _ea_reenter(symbol, pos, price, "tp")
+
+
+async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss"):
+    """tri = "long"/"short"/None (Signal VOR dem Umdrehen). xl_i/xs_i: Winkel-Ausstieg (nur Kerzenschluss)."""
+    b = BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    if not cfg["bot_active"] or price is None:
+        return
+    p = _ea_params(cfg)
+    pos = st["position"]
+    lbl = f"{round(ang_val, 1)}°" if ang_val is not None else "?"
+    if tri is not None:
+        sig = "LONG" if tri == "long" else "SHORT"
+        if p["invert"]:
+            tri = "short" if tri == "long" else "long"
+        if pos is None:
+            if not _ea_allowed(tri, p):
+                return
+            debug_log(f"📡 [{symbol}] EMA Winkel Einstieg ({how}): {sig}-Signal ({lbl}){' (invertiert)' if p['invert'] else ''} -> {tri.upper()} @ {price}")
+            await execute_entry(symbol, tri, price, is_add_on=False)
+            if st["position"] is not None:
+                _ea_clear_levels(st)
+                _ea_set_levels(st, cfg, tri, price)
+            return
+        if tri == pos or p["exit_mode"] != "flip":
+            return
+        if _ea_allowed(tri, p):
+            debug_log(f"🔄 [{symbol}] EMA Winkel Wechsel ({how}): {pos.upper()} -> {tri.upper()} ({lbl}) @ {price}")
+            if await execute_reverse(symbol, price, "EA-FLIP", size_multiplier=1.0):
+                _ea_clear_levels(st)
+                _ea_set_levels(st, cfg, tri, price)
+        else:
+            debug_log(f"🚪 [{symbol}] EMA Winkel Gegensignal (Richtung gesperrt): {pos.upper()} schließen @ {price}")
+            await execute_exit(symbol, price, "EA-EXIT-DIR")
+            if st["position"] is None:
+                _ea_clear_levels(st)
+        return
+    if pos is not None and p["exit_mode"] == "angle":
+        if _ea_angle_exit(pos, xl_i, xs_i, p["invert"]):
+            debug_log(f"🚪 [{symbol}] EMA Winkel Ausstieg: Winkel {lbl} kreuzt {p['exit_deg']:g}° -> {pos.upper()} schließen @ {price}")
+            await execute_exit(symbol, price, "EA-ANGLE")
+            if st["position"] is None:
+                _ea_clear_levels(st)
+
+
+_EA_CACHE = {}
+
+
+async def ea_step(symbol):
+    """Live-Durchlauf (ca. jede Sekunde): SL/TP gegen den Live-Preis, Sofort-Signal auf der laufenden Kerze, Auswertung neu geschlossener Kerzen."""
+    b = BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    now = time.time()
+    if not cfg["bot_active"] or not st.get("session_started"):
+        if now - st.get("ea_hb", 0.0) > 300:
+            st["ea_hb"] = now
+            why = "Bot nicht gestartet (bot_active aus)" if not cfg["bot_active"] else "nach Neustart/Deploy noch nicht per Start-Knopf gestartet (session_started fehlt)"
+            debug_log(f"⏸️ [{symbol}] EMA Winkel pausiert: {why} - Stop und dann Start druecken")
+        st["ea_last_ts"] = None     # nach einer Pause kein Einstieg auf ein altes Signal
+        _EA_CACHE.pop(symbol, None)
+        return
+    p = _ea_params(cfg)
+    resolution = cfg.get("ea_resolution", "5m")
+    if resolution not in EA_RES_OK or resolution in SUB_MINUTE_RESOLUTIONS:
+        resolution = "5m"
+    res_s = _res_seconds(resolution)
+    price = st.get("last_price")
+    if st["position"] is not None:
+        await _ea_sl_tp(symbol, price)
+    last = st.get("ea_last_ts")
+    cache = _EA_CACHE.get(symbol)
+    if cache is None or last is None or res_s <= 60 or (now % res_s) < 6:
+        need = min(1000, max(300, _ea_warm(p) * 3))
+        data = await fetch_candles_binance_multi(symbol, resolution, count_back=need, market_type=cfg.get("binance_market_type", "spot"))
+        if data and len(data[4]) > _ea_warm(p) + 3:
+            ts, o, h, l, c = (x[:-1] for x in data[:5])
+            age = (now * 1000 - ts[-1]) / 1000
+            plausible = price is None or not c[-1] or abs(c[-1] - price) / price * 100 <= 2.0
+            if age <= 300 + res_s and plausible:
+                key = (ts[-1], p["ema"], p["lookback"], p["factor"], p["atr"], p["deg"], p["exit_deg"])
+                if cache is None or cache.get("key") != key:
+                    prep = await asyncio.to_thread(ea_signals, h, l, c, p)
+                    ang_full, ema_full, atr_full = await asyncio.to_thread(ea_series, h, l, c, p)
+                    cache = {"key": key, "ts": ts, "o": o, "h": h, "l": l, "c": c, "run_open": data[1][-1], "sig": prep,
+                             "ema": ema_full, "atr": atr_full, "ang": ang_full}
+                    _EA_CACHE[symbol] = cache
+                else:
+                    cache["run_open"] = data[1][-1]
+    if cache is None:
+        return
+    ts, c = cache["ts"], cache["c"]
+    buy, sell, xl, xs, ang, _ema_ = cache["sig"]
+    handled = st.setdefault("ea_handled", [])
+    run_ts = ts[-1] + res_s * 1000
+    # --- Sofort-Signal auf der laufenden Kerze
+    if p["instant"] and price is not None and (now * 1000 - ts[-1]) / 1000 <= 2 * res_s + 300:
+        i = len(c)
+        arrs = (cache["ema"] + [None], cache["atr"] + [None], c, cache["ang"] + [None])
+        tri_i = None
+        for d_ in ("long", "short"):
+            if _ea_cross_price(p, d_, arrs[0], arrs[1], c, arrs[3], i, cache["run_open"], price) is not None:
+                tri_i = d_
+                break
+        if tri_i is not None and [run_ts, tri_i] not in handled:
+            handled.append([run_ts, tri_i])
+            del handled[:-20]
+            if last is not None:        # direkt nach dem Start nur merken, nicht handeln
+                debug_log(f"⚡ [{symbol}] EMA Winkel Sofort-Signal ({'LONG' if tri_i == 'long' else 'SHORT'}) @ {price} - Winkel kreuzt die Schwelle während der laufenden Kerze")
+                await _ea_signal(symbol, tri_i, False, False, price, None, "Sofort")
+    # --- Sofort-Ausstieg (Winkel-Ausstieg) auf der laufenden Kerze
+    if p["instant"] and p["exit_mode"] == "angle" and st["position"] is not None and price is not None and (now * 1000 - ts[-1]) / 1000 <= 2 * res_s + 300:
+        i = len(c)
+        arrs = (cache["ema"] + [None], cache["atr"] + [None], c, cache["ang"] + [None])
+        fall = (st["position"] == "long") != p["invert"]
+        kind = "fall" if fall else "rise"
+        if _ea_exit_cross(p, kind, arrs[0], arrs[1], c, arrs[3], i, cache["run_open"], price) is not None and [run_ts, "exit-" + kind] not in handled:
+            handled.append([run_ts, "exit-" + kind])
+            del handled[:-20]
+            if last is not None:
+                debug_log(f"⚡ [{symbol}] EMA Winkel Sofort-Ausstieg: Winkel kreuzt {p['exit_deg']:g}° während der laufenden Kerze -> {st['position'].upper()} schließen @ {price}")
+                await execute_exit(symbol, price, "EA-ANGLE")
+                if st["position"] is None:
+                    _ea_clear_levels(st)
+    # --- neu geschlossene Kerzen
+    if last is not None and ts[-1] <= last:
+        if now - st.get("ea_hb", 0.0) > 300:
+            st["ea_hb"] = now
+            debug_log(f"🟢 [{symbol}] EMA Winkel läuft ({resolution}, EMA {p['ema']}, Schwelle ±{p['deg']:g}°{', invertiert' if p['invert'] else ''}{', Sofort' if p['instant'] else ''}): "
+                      f"Position={st['position'] or 'flach'}, Winkel={round(ang[-1], 1) if ang[-1] is not None else 'n/a'}°, Preis={price}")
+        return
+    first = last is None
+    new_idx = [len(ts) - 1] if first else [i for i in range(len(ts)) if ts[i] > last]
+    st["ea_last_ts"] = ts[-1]
+    if first:
+        st["ea_hb"] = now
+        debug_log(f"🟢 [{symbol}] EMA Winkel gestartet ({resolution}, EMA {p['ema']}, Schwelle ±{p['deg']:g}°{', Sofort' if p['instant'] else ''}): "
+                  f"Winkel jetzt {round(ang[-1], 1) if ang[-1] is not None else 'n/a'}°, wartet auf die nächste Kreuzung")
+        return
+    for i in new_idx:
+        tri_c = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
+        if p["instant"] and tri_c is not None and [ts[i], tri_c] in handled:
+            continue        # schon beim Kreuzen sofort gehandelt (Kerzenzeit = Zeit der damals laufenden Kerze)
+        px = price if (i == len(ts) - 1 and price is not None) else c[i]
+        if p["instant"] and (([ts[i], "exit-fall"] in handled and xl[i]) or ([ts[i], "exit-rise"] in handled and xs[i])):
+            xl_i, xs_i = False, False       # Winkel-Ausstieg wurde schon sofort ausgefuehrt
+        else:
+            xl_i, xs_i = xl[i], xs[i]
+        await _ea_signal(symbol, tri_c, xl_i, xs_i, px, ang[i])
+
+
+def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
+    """Backtest-Gegenstueck zu _ea_signal/_ea_sl_tp: Einstieg/Wechsel zum Schlusskurs (bzw. Sofort-Kreuzungskurs), SL/TP ab der naechsten
+    Kerze ueber Hoch/Tief (SL gewinnt bei Gleichzeitigkeit)."""
+    ts, o, h, l, c = candles[0], candles[1], candles[2], candles[3], candles[4]
+    n = len(c)
+    margin, leverage = cfg["margin"], cfg["leverage"]
+    if sig is None:
+        if p["instant"]:
+            sig = ea_signals_instant(o, h, l, c, p)[:7]
+        else:
+            b_, s_, xl_, xs_, _a, _e = ea_signals(h, l, c, p)
+            sig = (b_, s_, None, xl_, xs_, None, None)
+    buy, sell, entry_px, xl, xs, xl_px, xs_px = sig
+    if start_i is None:
+        start_i = _ea_warm(p)
+    position, trades, counts = None, [], {"long": 0, "short": 0}
+
+    def open_pos(direction, price, i):
+        size = (margin * leverage) / price
+        sl, tp = _gb_levels(direction, price, size, p)
+        counts[direction] += 1
+        return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp,
+                "tps": _gb_ladder(direction, price, size, p), "done": 0, "prot": False}
+
+    for i in range(max(start_i, 1), n):
+        if position is not None and position["entry_i"] < i:
+            d, e, sl, tp = position["dir"], position["entry"], position["sl"], position["tp"]
+            if sl is not None and ((d == "long" and l[i] <= sl) or (d == "short" and h[i] >= sl)):
+                prot = position["prot"]
+                _bt_close_trade(trades, d, e, sl, position["size"], i, position["entry_i"], "EA-SL-TP1" if prot == "tp1" else "EA-BREAKEVEN" if prot else "EA-SL", ts=ts)
+                position = None
+                opp = "short" if d == "long" else "long"
+                if p["always"] in ("sl", "all") and _ea_allowed(opp, p):
+                    position = open_pos(opp, sl, i)
+            elif position["tps"]:
+                lad = position["tps"]
+                while position is not None and position["done"] < len(lad):
+                    px, pct = lad[position["done"]]
+                    if not ((d == "long" and h[i] >= px) or (d == "short" and l[i] <= px)):
+                        break
+                    k = position["done"]
+                    if k == len(lad) - 1 or pct >= 99.5:
+                        _bt_close_trade(trades, d, e, px, position["size"], i, position["entry_i"], f"EA-TP{k + 1}", ts=ts)
+                        position = None
+                        opp = "short" if d == "long" else "long"
+                        if p["always"] == "all" and _ea_allowed(opp, p):
+                            position = open_pos(opp, px, i)
+                        break
+                    cs = position["size"] * pct / 100.0
+                    _bt_close_trade(trades, d, e, px, cs, i, position["entry_i"], f"EA-TP{k + 1}", ts=ts)
+                    position["size"] -= cs
+                    position["done"] = k + 1
+                    if k == 0 and p["be"] and _better(d, position["sl"], _gb_be_px(d, e, position["size"], p)):
+                        position["sl"], position["prot"] = _gb_be_px(d, e, position["size"], p), "be"
+                    elif k == 1 and p["sl_to_tp1"] and _better(d, position["sl"], lad[0][0]):
+                        position["sl"], position["prot"] = lad[0][0], "tp1"
+            elif tp is not None and ((d == "long" and h[i] >= tp) or (d == "short" and l[i] <= tp)):
+                _bt_close_trade(trades, d, e, tp, position["size"], i, position["entry_i"], "EA-TP", ts=ts)
+                position = None
+                opp = "short" if d == "long" else "long"
+                if p["always"] == "all" and _ea_allowed(opp, p):
+                    position = open_pos(opp, tp, i)
+            if position is not None and position["entry_i"] < i and p["be_usd"] > 0 and not position["prot"]:
+                move = p["be_usd"] / position["size"]
+                if (d == "long" and h[i] - position["entry"] >= move) or (d == "short" and position["entry"] - l[i] >= move):
+                    position["sl"], position["prot"] = _gb_be_px(d, position["entry"], position["size"], p), "be"
+        tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
+        price = entry_px[i] if (entry_px is not None and entry_px[i] is not None and tri is not None) else c[i]
+        if tri is None:
+            if position is not None and p["exit_mode"] == "angle" and position["entry_i"] < i:
+                if _ea_angle_exit(position["dir"], xl[i], xs[i], p["invert"]):
+                    fall = (position["dir"] == "long") != p["invert"]
+                    xpx = (xl_px[i] if fall else xs_px[i]) if xl_px is not None else None
+                    _bt_close_trade(trades, position["dir"], position["entry"], xpx if xpx is not None else c[i], position["size"], i, position["entry_i"], "EA-ANGLE", ts=ts)
+                    position = None
+            continue
+        if p["invert"]:
+            tri = "short" if tri == "long" else "long"
+        if position is None:
+            if _ea_allowed(tri, p):
+                position = open_pos(tri, price, i)
+            continue
+        if tri == position["dir"] or p["exit_mode"] != "flip":
+            continue
+        ok = _ea_allowed(tri, p)
+        _bt_close_trade(trades, position["dir"], position["entry"], price, position["size"], i, position["entry_i"], "EA-FLIP" if ok else "EA-EXIT-DIR", ts=ts)
+        position = open_pos(tri, price, i) if ok else None
+    if position is not None:
+        _bt_close_trade(trades, position["dir"], position["entry"], c[n - 1], position["size"], n - 1, position["entry_i"], "END-OF-BACKTEST", ts=ts)
+    return trades, counts
+
+
+async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
+    max_candles = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    resolution = cfg.get("ea_resolution", "5m")
+    if resolution not in EA_RES_OK or resolution in SUB_MINUTE_RESOLUTIONS:
+        resolution = "5m"
+    p = _ea_params(cfg)
+    candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
+    if err:
+        return {"error": err}
+    if not candles or len(candles[4]) < _ea_warm(p) + 50:
+        return {"error": "Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten."}
+    ts = candles[0]
+    trades, counts = await asyncio.to_thread(_ea_simulate, candles, cfg, p)
+    stats = summarize_backtest_trades(trades, exclude_top_n)
+    tp_txt = f"TP1 ${p['tp1_usd']:g}/TP2 ${p['tp2_usd']:g}/TP3 ${p['tp3_usd']:g}" if p["tp_mode"] == "partial" else f"TP ${p['tp_usd']:g}"
+    return {
+        "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
+        "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1),
+        "candles_processed": len(ts), "candle_cap": max_candles, "cache_used": False,
+        "note": f"EMA {p['ema']}, Winkel über {p['lookback']} Kerzen (Skalierung {p['factor']:g}, ATR {p['atr']}), Signal ab ±{p['deg']:g}°, "
+                f"{'Sofort (während der Kerze, Näherung aus Open/Hoch/Tief)' if p['instant'] else 'Kerzenschluss'}, Ausstieg={p['exit_mode']}"
+                f"{', INVERTIERT' if p['invert'] else ''}, Richtung {p['direction']}, SL ${p['sl_usd']:g}, {tp_txt}, Break-Even ab ${p['be_usd']:g}, immer im Trade={p['always']}. "
+                f"SL/TP intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst).",
+        "signals_buy": counts["long"], "signals_sell": counts["short"],
+        "stats": stats,
+        "stats_long": summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
+        "stats_short": summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
+        "trades": trades,
+    }
+
+
+# ---- Monte-Carlo (Werte) und Zeiteinheiten-Test -------------------------------------------------------------
+EA_MC_PARAMS = {
+    "ema": ("ea_ema_len", int, 0), "lookback": ("ea_lookback", int, 0), "factor": ("ea_factor", float, 1), "deg": ("ea_entry_deg", float, 0),
+    "sl_usd": ("ea_sl_usd", float, 2), "be_usd": ("ea_be_trigger_usd", float, 2), "tp_usd": ("ea_tp_usd", float, 2),
+    "tp1_usd": ("ea_tp1_usd", float, 2), "tp2_usd": ("ea_tp2_usd", float, 2), "tp3_usd": ("ea_tp3_usd", float, 2),
+    "tp1_pct": ("ea_tp1_pct", float, 0), "tp2_pct": ("ea_tp2_pct", float, 0),
+}
+_EA_MC_ZERO_OK = ("sl_usd", "be_usd", "tp_usd", "tp1_usd", "tp2_usd", "tp3_usd")
+
+
+def _ea_split_rows(trades, split_ts, exclude_top_n):
+    stt = summarize_backtest_trades(trades, exclude_top_n)
+    tr = summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) < split_ts], exclude_top_n)
+    te = summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) >= split_ts], exclude_top_n)
+    return stt, tr, te
+
+
+def _ea_mc_compute(candles, cfg, combos, base_p, start_i, exclude_top_n, deadline):
+    ts, o, h, l, c = candles[0], candles[1], candles[2], candles[3], candles[4]
+    n = len(c)
+    split_ts = ts[start_i + int((n - start_i) * (1 - GB_MC_TEST_FRACTION))]
+    sig_cache = {}
+
+    def run_one(over):
+        p = dict(base_p, **over)
+        key = (p["ema"], p["lookback"], p["factor"], p["deg"], p["atr"], p["exit_deg"], p["instant"])
+        if key not in sig_cache:     # Signale haengen nur von den Winkel-Werten ab, nicht von SL/TP
+            if p["instant"]:
+                sig_cache[key] = ea_signals_instant(o, h, l, c, p)[:7]
+            else:
+                b_, s_, xl_, xs_, _a, _e = ea_signals(h, l, c, p)
+                sig_cache[key] = (b_, s_, None, xl_, xs_, None, None)
+        trades, _cnt = _ea_simulate(candles, cfg, p, sig_cache[key], start_i)
+        stt, tr, te = _ea_split_rows(trades, split_ts, exclude_top_n)
+        row = {EA_MC_PARAMS[k][0]: p[k] for k in EA_MC_PARAMS}
+        row.update({"trades": stt["trades"], "win_rate_pct": stt["win_rate_pct"], "total_pnl_usd": stt["total_pnl_usd"],
+                    "total_pnl_excl_top_n_usd": stt["total_pnl_excl_top_n_usd"], "max_drawdown_usd": stt["max_drawdown_usd"],
+                    "pnl_train": tr["total_pnl_usd"], "pnl_test": te["total_pnl_usd"], "trades_test": te["trades"]})
+        return row
+
+    out = []
+    for over in combos:
+        if time.time() > deadline:
+            break
+        out.append(run_one(over))
+        if len(sig_cache) > 40:
+            sig_cache.clear()
+    return out, run_one({})
+
+
+def _ea_mc_valid(eff):
+    if eff["tp_mode"] == "partial":
+        return (eff["tp1_usd"] > 0 and (eff["tp2_usd"] == 0 or eff["tp2_usd"] > eff["tp1_usd"])
+                and (eff["tp3_usd"] == 0 or eff["tp3_usd"] > max(eff["tp1_usd"], eff["tp2_usd"])))
+    return True
+
+
+async def run_ea_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed=None, max_dd_usd=0.0):
+    """Wie run_gb_montecarlo: Raster (wenn der Raum in 'runs' passt) sonst Zufall; Training (70 %) / Test (30 %); die aktuellen Einstellungen laufen als Referenz mit."""
+    base_p = _ea_params(cfg)
+    resolution = cfg.get("ea_resolution", "5m")
+    if resolution not in EA_RES_OK or resolution in SUB_MINUTE_RESOLUTIONS:
+        resolution = "5m"
+    if not vary:
+        return {"error": "Bitte mindestens einen Wert zum Variieren auswählen."}
+    ranges = {}
+    try:
+        for k, (a, b) in vary.items():
+            if k not in EA_MC_PARAMS:
+                return {"error": f"Unbekannter Wert '{k}'."}
+            typ = EA_MC_PARAMS[k][1]
+            lo, hi = sorted((typ(a), typ(b)))
+            if (k in _EA_MC_ZERO_OK and lo < 0) or (k not in _EA_MC_ZERO_OK and lo <= 0):
+                return {"error": "Alle Bereiche müssen größer als 0 sein (SL, TP und Break-Even dürfen 0 sein)."}
+            ranges[k] = (lo, hi)
+    except (TypeError, ValueError):
+        return {"error": "Ungültige Bereiche für die Parameter."}
+    if base_p["tp_mode"] != "partial" and any(k in ranges for k in ("tp1_usd", "tp2_usd", "tp3_usd", "tp1_pct", "tp2_pct")):
+        return {"error": "TP1/TP2/TP3 wirken nur bei „Teil-TPs“. Bitte oben umstellen (oder die Haken entfernen)."}
+    if base_p["tp_mode"] == "partial" and "tp_usd" in ranges:
+        return {"error": "Der einzelne Take-Profit wirkt im Modus „Teil-TPs“ nicht - bitte stattdessen TP1/TP2/TP3 variieren."}
+    max_candles = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    p_max = dict(base_p, **{k: ranges[k][1] for k in ranges if k in base_p})
+    candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
+    if err:
+        return {"error": err}
+    n = len(candles[4]) if candles else 0
+    note = ""
+    if n > GB_MC_MAX_CANDLES:
+        candles = tuple(x[-GB_MC_MAX_CANDLES:] for x in candles)
+        note = f"Hinweis: aus Speichergründen wurden nur die jüngsten {GB_MC_MAX_CANDLES} von {n} Kerzen getestet."
+        n = GB_MC_MAX_CANDLES
+    ts = candles[0]
+    start_i = _ea_warm(p_max)
+    if n < start_i + 300:
+        return {"error": f"Zu wenig Kerzen: {n} erhalten, der Winkel braucht ~{start_i} Kerzen Einlaufzeit, danach sollten noch mind. 300 zum Testen übrig sein. Mehr Tage wählen."}
+    runs = max(1, min(GB_MC_MAX_RUNS, int(runs)))
+    keys = sorted(ranges)
+    axes, space = {}, 1
+    for k in keys:
+        lo, hi = ranges[k]
+        typ, dec = EA_MC_PARAMS[k][1], EA_MC_PARAMS[k][2]
+        if typ is int:
+            vals = list(range(lo, hi + 1))
+        else:
+            step = 10 ** -dec
+            vals = [round(lo + i * step, dec) for i in range(int(round((hi - lo) / step)) + 1)] if dec > 0 else [float(x) for x in range(int(lo), int(hi) + 1)]
+        axes[k] = vals
+        space *= len(vals)
+    base_key = tuple(base_p[k] for k in keys)
+    combos = []
+    if space <= runs + 1:
+        for tup in itertools.product(*(axes[k] for k in keys)):
+            if tup != base_key and _ea_mc_valid(dict(base_p, **dict(zip(keys, tup)))):
+                combos.append(dict(zip(keys, tup)))
+        note = (f"Raster: alle {space} Kombinationen werden getestet. " + note).strip()
+    else:
+        rng = random.Random(seed)
+        seen = {base_key}
+        for _ in range(runs * 30):
+            if len(combos) >= runs:
+                break
+            over = {k: rng.choice(axes[k]) for k in keys}
+            key = tuple(over[k] for k in keys)
+            if key not in seen and _ea_mc_valid(dict(base_p, **over)):
+                seen.add(key)
+                combos.append(over)
+        note = (f"Zufall: {len(combos)} von {space} möglichen Kombinationen gezogen (mehr Durchläufe = dichter). " + note).strip()
+    deadline = time.time() + GB_MC_TIME_BUDGET
+    results, baseline = await asyncio.to_thread(_ea_mc_compute, candles, cfg, combos, base_p, start_i, exclude_top_n, deadline)
+    reliable = [r for r in results if r["trades"] >= GB_MC_MIN_RELIABLE_TRADES]
+    robust = [r for r in reliable if r["pnl_train"] > 0 and r["pnl_test"] > 0 and r["trades_test"] >= 3]
+    best = sorted(results, key=lambda r: (r["trades"] >= GB_MC_MIN_RELIABLE_TRADES, r["total_pnl_usd"]), reverse=True)
+    robust_sorted = sorted(robust, key=lambda r: r["pnl_test"], reverse=True)
+    worst = sorted(results, key=lambda r: r["total_pnl_usd"])
+    lowdd = []
+    for r in reliable:
+        dd = abs(r["max_drawdown_usd"] or 0)
+        if r["total_pnl_usd"] <= 0 or (max_dd_usd > 0 and dd > max_dd_usd):
+            continue
+        lowdd.append(dict(r, pnl_dd_ratio=round(r["total_pnl_usd"] / dd, 2) if dd > 0 else 999.0))
+    lowdd.sort(key=lambda r: (r["pnl_dd_ratio"], r["pnl_test"]), reverse=True)
+    pnls = sorted(r["total_pnl_usd"] for r in reliable)
+    if len(results) < len(combos):
+        note += f" Zeitlimit erreicht: nur {len(results)} von {len(combos)} Kombinationen geschafft - Zeitraum verkürzen."
+    return {
+        "symbol": symbol, "resolution": resolution, "exit_mode": base_p["exit_mode"],
+        "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1), "usable_days": round((ts[-1] - ts[start_i]) / 86_400_000, 1),
+        "candles_processed": n, "min_reliable_trades": GB_MC_MIN_RELIABLE_TRADES,
+        "combos_tested": len(results), "combos_requested": len(combos), "test_fraction_pct": int(GB_MC_TEST_FRACTION * 100),
+        "varied": [EA_MC_PARAMS[k][0] for k in EA_MC_PARAMS if k in ranges], "note": note, "baseline": baseline,
+        "profitable_pct": round(sum(1 for x in pnls if x > 0) / len(pnls) * 100, 1) if pnls else 0,
+        "median_pnl_usd": round(pnls[len(pnls) // 2], 2) if pnls else 0,
+        "robust_count": len(robust), "lowdd_count": len(lowdd), "max_dd_limit": max_dd_usd,
+        "lowdd_results": lowdd[:30], "robust_results": robust_sorted[:30], "results": best[:30], "worst_results": worst[:20],
+    }
+
+
+def _ea_tf_one(c1, res, k, cfg, base_p, window_start, split_ts, exclude_top_n):
+    c = _agg_minutes(c1, k)
+    ts = c[0]
+    start_i = next((i for i, t in enumerate(ts) if t >= window_start), len(ts))
+    if len(c[4]) < _ea_warm(base_p) + 20 or len(c[4]) - start_i < 20:
+        return None
+    trades, _cnt = _ea_simulate(c, cfg, dict(base_p), None, start_i)
+    stt, tr, te = _ea_split_rows(trades, split_ts, exclude_top_n)
+    dd = abs(stt["max_drawdown_usd"] or 0)
+    return {"resolution": res, "minutes": k, "candles": len(c[4]) - start_i, "trades": stt["trades"], "win_rate_pct": stt["win_rate_pct"],
+            "total_pnl_usd": stt["total_pnl_usd"], "total_pnl_excl_top_n_usd": stt["total_pnl_excl_top_n_usd"],
+            "max_drawdown_usd": stt["max_drawdown_usd"], "pnl_dd_ratio": round(stt["total_pnl_usd"] / dd, 2) if dd > 0 else None,
+            "pnl_train": tr["total_pnl_usd"], "pnl_test": te["total_pnl_usd"], "trades_test": te["trades"],
+            "robust": 1 if (tr["total_pnl_usd"] > 0 and te["total_pnl_usd"] > 0 and te["trades"] >= 3) else 0}
+
+
+async def run_ea_tf_montecarlo(symbol, cfg, days, resolutions, exclude_top_n=1):
+    """Die aktuellen Einstellungen auf JEDER gewaehlten Zeiteinheit (alle aus EINER 1m-Abfrage, im selben Zeitfenster; Training 70 % / Test 30 %)."""
+    base_p = _ea_params(cfg)
+    wanted = set(resolutions or [])
+    tfs = [r for r in GB_TF_LIST if r in wanted and r not in SUB_MINUTE_RESOLUTIONS]
+    if not tfs:
+        return {"error": "Bitte mindestens eine Zeiteinheit auswählen."}
+    max_c = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    eff_days = min(days, max(1, max_c // 1440))
+    c1, err = await _fetch_cached_mo7_backtest_candles(symbol, "1m", eff_days, max_c, market_type=cfg.get("binance_market_type", "spot"))
+    if err:
+        return {"error": err}
+    if not c1 or len(c1[4]) < 500:
+        return {"error": "Zu wenig 1m-Kerzen erhalten."}
+    c1 = tuple(x[:-1] for x in c1[:5])
+    ts1 = c1[0]
+    mins = {r: max(1, int(round(_res_seconds(r) / 60))) for r in tfs}
+    warm_min = max(_ea_warm(base_p) * mins[r] for r in tfs)
+    window_start = ts1[0] + warm_min * 60000
+    usable_days = (ts1[-1] - window_start) / 86_400_000
+    if usable_days < 1:
+        return {"error": f"Zu kurzer Zeitraum: der Winkel braucht auf der langsamsten Zeiteinheit ~{round(warm_min / 1440, 1)} Tage Einlaufzeit. Mehr Tage wählen (mind. ~{int(warm_min / 1440) + 3}) oder die langsamen Zeiteinheiten abwählen."}
+    split_ts = window_start + (ts1[-1] - window_start) * (1 - GB_MC_TEST_FRACTION)
+    deadline = time.time() + GB_TF_TIME_BUDGET
+    rows, skipped = [], []
+    for r in tfs:
+        if time.time() > deadline:
+            skipped.append(r)
+            continue
+        row = await asyncio.to_thread(_ea_tf_one, c1, r, mins[r], cfg, base_p, window_start, split_ts, exclude_top_n)
+        if row is None:
+            skipped.append(r)
+        else:
+            row["current"] = 1 if r == cfg.get("ea_resolution") else 0
+            rows.append(row)
+    rows.sort(key=lambda x: x["total_pnl_usd"], reverse=True)
+    note = f"Alle Zeiteinheiten werden aus 1m-Kerzen gebildet (an der Uhrzeit ausgerichtet) und handeln im selben Fenster. EMA {base_p['ema']}, Schwelle ±{base_p['deg']:g}°, Ausstieg {base_p['exit_mode']}" \
+           + (", invertiert" if base_p["invert"] else "") + (", Sofort-Signal" if base_p["instant"] else "") + "."
+    if eff_days < days:
+        note += f" Hinweis: wegen der Kerzen-Obergrenze nur {eff_days} statt {days} Tage geladen."
+    if skipped:
+        note += f" Nicht getestet (Zeitlimit oder zu wenig Kerzen): {', '.join(skipped)}."
+    return {"mode": "tf", "symbol": symbol, "exit_mode": base_p["exit_mode"], "requested_days": days, "days_loaded": round((ts1[-1] - ts1[0]) / 86_400_000, 1),
+            "window_days": round(usable_days, 1), "tested": len(rows), "requested": len(tfs), "test_fraction_pct": int(GB_MC_TEST_FRACTION * 100),
+            "note": note, "results": rows, "robust_count": sum(r["robust"] for r in rows)}
+
+
+def ea_chart_payload(ts, o, h, l, c, cfg, max_bars=1000):
+    p = _ea_params(cfg)
+    n = len(c)
+    if n < _ea_warm(p) + 5:
+        return None
+    m = n - 1
+    buy, sell, xl, xs, ang, ema = ea_signals(h[:m], l[:m], c[:m], p)
+    off = max(0, n - max_bars)
+    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, n)]
+    markers = []
+    for i in range(off, m):
+        if buy[i]:
+            markers.append({"time": ts[i] // 1000, "kind": "long", "price": c[i], "text": f"LONG {round(ang[i])}°"})
+        elif sell[i]:
+            markers.append({"time": ts[i] // 1000, "kind": "short", "price": c[i], "text": f"SHORT {round(ang[i])}°"})
+    ema_line = [{"time": ts[i] // 1000, "value": round(ema[i], 8)} for i in range(off, m)]
+    return {"candles": candles, "wt1": [], "wt2": [], "markers": markers, "levels": [], "boxes": [],
+            "gb_lines": [{"key": "ea_ema", "label": f"EMA {p['ema']}", "data": ema_line}],
             "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": n}
 
 
