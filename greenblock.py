@@ -1593,6 +1593,7 @@ def _ea_clear_levels(st):
     st["ea_tp_pcts"] = []
     st["ea_tp_done"] = 0
     st["ea_be"] = False
+    st["ea_be_armed"] = False
 
 
 def _ea_reset_state(st):
@@ -1845,11 +1846,16 @@ async def ea_step(symbol):
         fall = (pos_ == "long") != p["invert"]
         thr_ = p["be_deg"] if fall else -p["be_deg"]
         if prev_a is not None and ang_now is not None and ((fall and prev_a >= thr_ > ang_now) or (not fall and prev_a <= thr_ < ang_now)):
-            if st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
-                be_px = _gb_be_px(pos_, st["avg_entry_price"], st["total_coin_size"], p)
+            if not st.get("ea_be_armed"):
+                st["ea_be_armed"] = True
+                debug_log(f"📡 [{symbol}] EMA Winkel: Winkel {round(ang_now, 1)}° kreuzt {thr_:g}° - Break-Even vorgemerkt (wird gesetzt, sobald die Position im Plus ist)")
+        if st.get("ea_be_armed") and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
+            be_px = _gb_be_px(pos_, st["avg_entry_price"], st["total_coin_size"], p)
+            if (pos_ == "long" and price > be_px) or (pos_ == "short" and price < be_px):     # nur im Plus
+                st["ea_be_armed"] = False
                 if _better(pos_, st.get("ea_sl_price"), be_px):
                     st["ea_sl_price"], st["ea_be"] = be_px, "be"
-                    debug_log(f"📡 [{symbol}] EMA Winkel: Winkel {round(ang_now, 1)}° kreuzt {thr_:g}° - SL auf Break-Even {round(be_px, 6)}")
+                    debug_log(f"📡 [{symbol}] EMA Winkel: Position im Plus und Winkel unter Schwelle - SL auf Break-Even {round(be_px, 6)}")
     else:
         st["ea_ang_prev"] = None
     # --- neu geschlossene Kerzen
@@ -1947,10 +1953,14 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
                 if (d == "long" and h[i] - position["entry"] >= move) or (d == "short" and position["entry"] - l[i] >= move):
                     position["sl"], position["prot"] = _gb_be_px(d, position["entry"], position["size"], p), "be"
             if position is not None and position["entry_i"] < i and be_l is not None:
-                if (be_l[i] if (d == "long") != p["invert"] else be_s[i]):      # Winkel faellt unter die BE-Schwelle -> SL auf Break-Even (ab der naechsten Kerze)
+                if (be_l[i] if (d == "long") != p["invert"] else be_s[i]):      # Winkel faellt unter die BE-Schwelle -> vormerken
+                    position["be_armed"] = True
+                if position.get("be_armed"):        # SL auf Break-Even erst, wenn die Position im Plus ist (Schlusskurs), wirkt ab der naechsten Kerze
                     nb = _gb_be_px(d, position["entry"], position["size"], p)
-                    if _better(d, position["sl"], nb):
-                        position["sl"], position["prot"] = nb, "be"
+                    if (d == "long" and c[i] > nb) or (d == "short" and c[i] < nb):
+                        position["be_armed"] = False
+                        if _better(d, position["sl"], nb):
+                            position["sl"], position["prot"] = nb, "be"
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         price = entry_px[i] if (entry_px is not None and entry_px[i] is not None and tri is not None) else c[i]
         if tri is not None:             # "Immer nur Wechsel" wie im Pine-Script
