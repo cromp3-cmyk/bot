@@ -1368,7 +1368,7 @@ def _ea_params(cfg):
         "tp_mode": tm if tm in ("single", "partial") else "single",
         "tp1_usd": max(0.0, _fl(cfg, "ea_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "ea_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "ea_tp3_usd", 15.0)),
         "tp1_pct": max(1.0, min(100.0, _fl(cfg, "ea_tp1_pct", 33))), "tp2_pct": max(1.0, min(100.0, _fl(cfg, "ea_tp2_pct", 33))),
-        "be_usd": max(0.0, _fl(cfg, "ea_be_trigger_usd", 0.0)), "be_plus": max(0.0, _fl(cfg, "ea_be_plus_usd", 0.0)),
+        "be_deg": max(0.0, min(89.0, _fl(cfg, "ea_be_deg", 0.0))), "be_usd": max(0.0, _fl(cfg, "ea_be_trigger_usd", 0.0)), "be_plus": max(0.0, _fl(cfg, "ea_be_plus_usd", 0.0)),
         "be": str(cfg.get("ea_be_after_tp1", "true")).lower() in ("1", "true", "yes", "on"),
         "sl_to_tp1": str(cfg.get("ea_sl_to_tp1_on_tp2", "true")).lower() in ("1", "true", "yes", "on"),
         "sl_line": False, "sl_line_buf": 0.0, "fine": 0, "div": 10.0,        # damit _gb_levels/_gb_ladder wiederverwendet werden koennen
@@ -1547,6 +1547,34 @@ def ea_signals_instant(o, h, l, c, p):
         if rx is not None:
             xs[i], xs_px[i] = True, rx
     return buy, sell, px, xl, xs, xl_px, xs_px, ang, ema
+
+
+def ea_be_flags(o, h, l, c, p):
+    """Break-Even-Winkel: je Kerze, ob der Winkel unter die BE-Schwelle faellt (bl: Long normal) bzw. ueber minus die BE-Schwelle steigt (bs: Short normal)."""
+    n = len(c)
+    ha = bool(p.get("ha"))
+    if ha:
+        ho, hh, hl, hc = _ha(o, h, l, c)
+        ang, ema, atr = ea_series(hh, hl, hc, p)
+        cc = hc
+    else:
+        ho = None
+        ang, ema, atr = ea_series(h, l, c, p)
+        cc = c
+    thr = p["be_deg"]
+    bl, bs = [False] * n, [False] * n
+    for i in range(max(1, _ea_warm(p)), n):
+        if p["instant"]:
+            hao = ho[i] if ha else None
+            bl[i] = _ea_thr_cross(p, ema, atr, cc, ang, i, o[i], l[i], thr, False, hao) is not None
+            bs[i] = _ea_thr_cross(p, ema, atr, cc, ang, i, o[i], h[i], -thr, True, hao) is not None
+        else:
+            a0, a1 = ang[i - 1], ang[i]
+            if a0 is None or a1 is None:
+                continue
+            bl[i] = a0 >= thr > a1
+            bs[i] = a0 <= -thr < a1
+    return bl, bs
 
 
 def _ea_allowed(direction, p):
@@ -1804,6 +1832,26 @@ async def ea_step(symbol):
                 await execute_exit(symbol, price, "EA-ANGLE")
                 if st["position"] is None:
                     _ea_clear_levels(st)
+    # --- Break-Even, wenn der Winkel unter die BE-Schwelle faellt
+    if p["be_deg"] > 0 and st["position"] is not None and price is not None:
+        pos_ = st["position"]
+        i = len(c)
+        if p["instant"] and (now * 1000 - ts[-1]) / 1000 <= 2 * res_s + 300 and i - p["lookback"] >= 0:
+            ang_now = _ea_hyp(p, cache["ema"][i - 1], cache["atr"][i - 1], cache["ema"][i - p["lookback"]], cache["c_ind"][i - 1], cache["run_open"], price, cache["ha_o"]) if cache["atr"][i - 1] else None
+        else:
+            ang_now = ang[-1]
+        prev_a = st.get("ea_ang_prev")
+        st["ea_ang_prev"] = ang_now
+        fall = (pos_ == "long") != p["invert"]
+        thr_ = p["be_deg"] if fall else -p["be_deg"]
+        if prev_a is not None and ang_now is not None and ((fall and prev_a >= thr_ > ang_now) or (not fall and prev_a <= thr_ < ang_now)):
+            if st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
+                be_px = _gb_be_px(pos_, st["avg_entry_price"], st["total_coin_size"], p)
+                if _better(pos_, st.get("ea_sl_price"), be_px):
+                    st["ea_sl_price"], st["ea_be"] = be_px, "be"
+                    debug_log(f"📡 [{symbol}] EMA Winkel: Winkel {round(ang_now, 1)}° kreuzt {thr_:g}° - SL auf Break-Even {round(be_px, 6)}")
+    else:
+        st["ea_ang_prev"] = None
     # --- neu geschlossene Kerzen
     if last is not None and ts[-1] <= last:
         if now - st.get("ea_hb", 0.0) > 300:
@@ -1844,6 +1892,7 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
             b_, s_, xl_, xs_, _a, _e = ea_signals(h, l, c, p, o)
             sig = (b_, s_, None, xl_, xs_, None, None)
     buy, sell, entry_px, xl, xs, xl_px, xs_px = sig
+    be_l, be_s = ea_be_flags(o, h, l, c, p) if p["be_deg"] > 0 else (None, None)
     if start_i is None:
         start_i = _ea_warm(p)
     position, trades, counts, last_sig = None, [], {"long": 0, "short": 0}, None
@@ -1897,6 +1946,11 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
                 move = p["be_usd"] / position["size"]
                 if (d == "long" and h[i] - position["entry"] >= move) or (d == "short" and position["entry"] - l[i] >= move):
                     position["sl"], position["prot"] = _gb_be_px(d, position["entry"], position["size"], p), "be"
+            if position is not None and position["entry_i"] < i and be_l is not None:
+                if (be_l[i] if (d == "long") != p["invert"] else be_s[i]):      # Winkel faellt unter die BE-Schwelle -> SL auf Break-Even (ab der naechsten Kerze)
+                    nb = _gb_be_px(d, position["entry"], position["size"], p)
+                    if _better(d, position["sl"], nb):
+                        position["sl"], position["prot"] = nb, "be"
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         price = entry_px[i] if (entry_px is not None and entry_px[i] is not None and tri is not None) else c[i]
         if tri is not None:             # "Immer nur Wechsel" wie im Pine-Script
@@ -1951,7 +2005,7 @@ async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
         "candles_processed": len(ts), "candle_cap": max_candles, "cache_used": False,
         "note": f"EMA {p['ema']}, Winkel über {p['lookback']} Kerzen (Skalierung {p['factor']:g}, ATR {p['atr']}), Signal ab ±{p['deg']:g}°, "
                 f"{'Heikin-Ashi-Kerzen, ' if p['ha'] else ''}{'Sofort (während der Kerze, Näherung aus Open/Hoch/Tief)' if p['instant'] else 'Kerzenschluss'}, Ausstieg={p['exit_mode']}"
-                f"{', INVERTIERT' if p['invert'] else ''}, Richtung {p['direction']}, SL ${p['sl_usd']:g}, {tp_txt}, Break-Even ab ${p['be_usd']:g}, immer im Trade={p['always']}. "
+                f"{', INVERTIERT' if p['invert'] else ''}, Richtung {p['direction']}, SL ${p['sl_usd']:g}, {tp_txt}, Break-Even ab ${p['be_usd']:g}{f", Break-Even wenn Winkel unter {p['be_deg']:g}° fällt" if p['be_deg'] > 0 else ""}, immer im Trade={p['always']}. "
                 f"SL/TP intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst).",
         "signals_buy": counts["long"], "signals_sell": counts["short"],
         "stats": stats,
