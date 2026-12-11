@@ -1362,6 +1362,7 @@ def _ea_params(cfg):
         "invert": str(cfg.get("ea_invert", "false")).lower() in ("1", "true", "yes", "on"),
         "alternate": str(cfg.get("ea_alternate", "true")).lower() in ("1", "true", "yes", "on"),
         "instant": str(cfg.get("ea_instant", "true")).lower() in ("1", "true", "yes", "on"),
+        "ha": str(cfg.get("ea_heikin", "false")).lower() in ("1", "true", "yes", "on"),
         "always": al if al in ("off", "sl", "all") else "off",
         "sl_usd": max(0.0, _fl(cfg, "ea_sl_usd", 0.0)), "tp_usd": max(0.0, _fl(cfg, "ea_tp_usd", 0.0)),
         "tp_mode": tm if tm in ("single", "partial") else "single",
@@ -1378,8 +1379,23 @@ def _ea_warm(p):
     return max(p["atr"], p["lookback"]) + p["ema"] * 3 + 5
 
 
-def ea_series(h, l, c, p):
-    """Winkel in Grad je Kerze (None solange nicht berechenbar), EMA und ATR. Pine: ta.ema (Start = erster Wert), ta.atr = RMA(TR)."""
+def _ha(o, h, l, c):
+    """Heikin-Ashi-Kerzen: close=(O+H+L+C)/4, open=(Open_vorher+Close_vorher)/2 (erste Kerze (O+C)/2), high/low = Extrem aus Hoch/Tief, HA-Open, HA-Close."""
+    n = len(c)
+    ho, hh, hl, hc = [0.0] * n, [0.0] * n, [0.0] * n, [0.0] * n
+    for i in range(n):
+        hc[i] = (o[i] + h[i] + l[i] + c[i]) / 4.0
+        ho[i] = (o[i] + c[i]) / 2.0 if i == 0 else (ho[i - 1] + hc[i - 1]) / 2.0
+        hh[i] = max(h[i], ho[i], hc[i])
+        hl[i] = min(l[i], ho[i], hc[i])
+    return ho, hh, hl, hc
+
+
+def ea_series(h, l, c, p, o=None):
+    """Winkel in Grad je Kerze (None solange nicht berechenbar), EMA und ATR. Pine: ta.ema (Start = erster Wert), ta.atr = RMA(TR).
+    Mit p["ha"] und uebergebenem Open o werden EMA/ATR/Winkel auf Heikin-Ashi-Kerzen gerechnet."""
+    if p.get("ha") and o is not None:
+        _o, h, l, c = _ha(o, h, l, c)
     n = len(c)
     ema = _ema(c, p["ema"])
     tr = [h[0] - l[0]] + [max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])) for i in range(1, n)]
@@ -1398,10 +1414,10 @@ def ea_series(h, l, c, p):
     return ang, ema, atr
 
 
-def ea_signals(h, l, c, p):
+def ea_signals(h, l, c, p, o=None):
     """Signale auf Kerzenschluss: buy/sell (Kreuzung +/-Schwelle) und Winkel-Ausstiege xl/xs."""
     n = len(c)
-    ang, ema, atr = ea_series(h, l, c, p)
+    ang, ema, atr = ea_series(h, l, c, p, o)
     buy, sell, xl, xs = [False] * n, [False] * n, [False] * n, [False] * n
     for i in range(max(1, _ea_warm(p)), n):
         a0, a1 = ang[i - 1], ang[i]
@@ -1414,11 +1430,16 @@ def ea_signals(h, l, c, p):
     return buy, sell, xl, xs, ang, ema
 
 
-def _ea_hyp(p, ema_prev, atr_prev, ema_lb, c_prev, o_i, price):
-    """Winkel, falls die LAUFENDE Kerze (Open o_i) jetzt bei 'price' schliessen wuerde (Hoch/Tief nur aus Open und Preis - vorsichtig)."""
+def _ea_hyp(p, ema_prev, atr_prev, ema_lb, c_prev, o_i, price, ha_o=None):
+    """Winkel, falls die LAUFENDE Kerze (Open o_i) jetzt bei 'price' schliessen wuerde (Hoch/Tief nur aus Open und Preis - vorsichtig).
+    Mit ha_o (Heikin-Ashi-Open der laufenden Kerze) wird die Heikin-Ashi-Kerze daraus gebildet; c_prev ist dann der HA-Schlusskurs der Vorkerze."""
     a = 2.0 / (p["ema"] + 1)
-    e = a * price + (1 - a) * ema_prev
     hi, lo = max(o_i, price), min(o_i, price)
+    close = price
+    if ha_o is not None:
+        close = (o_i + hi + lo + price) / 4.0
+        hi, lo = max(hi, ha_o, close), min(lo, ha_o, close)
+    e = a * close + (1 - a) * ema_prev
     tr = max(hi - lo, abs(hi - c_prev), abs(lo - c_prev))
     k = p["atr"]
     at = (atr_prev * (k - 1) + tr) / k
@@ -1427,7 +1448,7 @@ def _ea_hyp(p, ema_prev, atr_prev, ema_lb, c_prev, o_i, price):
     return math.degrees(math.atan((e - ema_lb) / p["lookback"] / at * p["factor"]))
 
 
-def _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, thr, up):
+def _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, thr, up, ha_o=None):
     """Kurs, bei dem die laufende Kerze i den Winkel ueber thr (up=True) bzw. unter thr (up=False) bringt; None = keine Kreuzung.
     bound_px = aeusserster Kurs der Kerze in diese Richtung (Hoch bzw. Tief) bzw. der Live-Preis."""
     prev = ang[i - 1] if i >= 1 else None
@@ -1437,17 +1458,17 @@ def _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, thr, up):
     if up:
         if prev > thr:
             return None
-        f = _ea_hyp(*args, bound_px)
+        f = _ea_hyp(*args, bound_px, ha_o)
         if f is None or f <= thr:
             return None
         near = min(o_i, c[i - 1])
-        f0 = _ea_hyp(*args, near)
+        f0 = _ea_hyp(*args, near, ha_o)
         if f0 is not None and f0 > thr:
             return near
         lo_b, hi_b = near, bound_px
         for _ in range(40):
             mid = (lo_b + hi_b) / 2
-            fm = _ea_hyp(*args, mid)
+            fm = _ea_hyp(*args, mid, ha_o)
             if fm is not None and fm > thr:
                 hi_b = mid
             else:
@@ -1455,17 +1476,17 @@ def _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, thr, up):
         return hi_b
     if prev < thr:
         return None
-    f = _ea_hyp(*args, bound_px)
+    f = _ea_hyp(*args, bound_px, ha_o)
     if f is None or f >= thr:
         return None
     near = max(o_i, c[i - 1])
-    f0 = _ea_hyp(*args, near)
+    f0 = _ea_hyp(*args, near, ha_o)
     if f0 is not None and f0 < thr:
         return near
     lo_b, hi_b = bound_px, near
     for _ in range(40):
         mid = (lo_b + hi_b) / 2
-        fm = _ea_hyp(*args, mid)
+        fm = _ea_hyp(*args, mid, ha_o)
         if fm is not None and fm < thr:
             lo_b = mid
         else:
@@ -1473,29 +1494,43 @@ def _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, thr, up):
     return lo_b
 
 
-def _ea_cross_price(p, direction, ema, atr, c, ang, i, o_i, bound_px):
+def _ea_cross_price(p, direction, ema, atr, c, ang, i, o_i, bound_px, ha_o=None):
     """Einstiegs-Kreuzung: long = Winkel ueber +Schwelle, short = Winkel unter -Schwelle."""
     if direction == "long":
-        return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, p["deg"], True)
-    return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, -p["deg"], False)
+        return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, p["deg"], True, ha_o)
+    return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, -p["deg"], False, ha_o)
 
 
-def _ea_exit_cross(p, kind, ema, atr, c, ang, i, o_i, bound_px):
+def _ea_exit_cross(p, kind, ema, atr, c, ang, i, o_i, bound_px, ha_o=None):
     """Ausstiegs-Kreuzung: kind "fall" (xl: Winkel faellt unter die Ausstiegs-Schwelle) oder "rise" (xs: Winkel steigt ueber minus Ausstiegs-Schwelle)."""
     if kind == "fall":
-        return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, p["exit_deg"], False)
-    return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, -p["exit_deg"], True)
+        return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, p["exit_deg"], False, ha_o)
+    return _ea_thr_cross(p, ema, atr, c, ang, i, o_i, bound_px, -p["exit_deg"], True, ha_o)
 
 
 def ea_signals_instant(o, h, l, c, p):
     """Sofort-Signale fuer den Backtest: je Kerze der Kurs, bei dem der Winkel waehrend der Kerze die Schwelle kreuzt (Einstieg UND Winkel-Ausstieg)."""
     n = len(c)
-    ang, ema, atr = ea_series(h, l, c, p)
+    ha = bool(p.get("ha"))
+    if ha:
+        ho, hh, hl, hc = _ha(o, h, l, c)
+        ang, ema, atr = ea_series(hh, hl, hc, p)
+        cc = hc
+    else:
+        ho = None
+        ang, ema, atr = ea_series(h, l, c, p)
+        cc = c
     buy, sell, px = [False] * n, [False] * n, [None] * n
     xl, xs, xl_px, xs_px = [False] * n, [False] * n, [None] * n, [None] * n
+
+    def _cl(v, i):      # Kreuzungskurs liegt immer innerhalb der echten Kerze
+        return v if (v is None or not ha) else min(max(v, l[i]), h[i])
+
     for i in range(max(1, _ea_warm(p)), n):
-        up = _ea_cross_price(p, "long", ema, atr, c, ang, i, o[i], h[i])
-        dn = _ea_cross_price(p, "short", ema, atr, c, ang, i, o[i], l[i])
+        hao = ho[i] if ha else None
+        up = _ea_cross_price(p, "long", ema, atr, cc, ang, i, o[i], h[i], hao)
+        dn = _ea_cross_price(p, "short", ema, atr, cc, ang, i, o[i], l[i], hao)
+        up, dn = _cl(up, i), _cl(dn, i)
         if up is not None and dn is not None:       # beides in einer Kerze: was zuerst kommt (bullisch Open->Tief->Hoch)
             if c[i] >= o[i]:
                 up = None
@@ -1505,8 +1540,8 @@ def ea_signals_instant(o, h, l, c, p):
             buy[i], px[i] = True, up
         elif dn is not None:
             sell[i], px[i] = True, dn
-        fx = _ea_exit_cross(p, "fall", ema, atr, c, ang, i, o[i], l[i])
-        rx = _ea_exit_cross(p, "rise", ema, atr, c, ang, i, o[i], h[i])
+        fx = _cl(_ea_exit_cross(p, "fall", ema, atr, cc, ang, i, o[i], l[i], hao), i)
+        rx = _cl(_ea_exit_cross(p, "rise", ema, atr, cc, ang, i, o[i], h[i], hao), i)
         if fx is not None:
             xl[i], xl_px[i] = True, fx
         if rx is not None:
@@ -1719,12 +1754,18 @@ async def ea_step(symbol):
             age = (now * 1000 - ts[-1]) / 1000
             plausible = price is None or not c[-1] or abs(c[-1] - price) / price * 100 <= 2.0
             if age <= 300 + res_s and plausible:
-                key = (ts[-1], p["ema"], p["lookback"], p["factor"], p["atr"], p["deg"], p["exit_deg"])
+                key = (ts[-1], p["ema"], p["lookback"], p["factor"], p["atr"], p["deg"], p["exit_deg"], p["ha"])
                 if cache is None or cache.get("key") != key:
-                    prep = await asyncio.to_thread(ea_signals, h, l, c, p)
-                    ang_full, ema_full, atr_full = await asyncio.to_thread(ea_series, h, l, c, p)
+                    prep = await asyncio.to_thread(ea_signals, h, l, c, p, o)
+                    ang_full, ema_full, atr_full = await asyncio.to_thread(ea_series, h, l, c, p, o)
+                    ha_o_run = None
+                    c_ind = c
+                    if p["ha"]:
+                        _ho, _hh, _hl, _hc = _ha(o, h, l, c)
+                        c_ind = _hc
+                        ha_o_run = (_ho[-1] + _hc[-1]) / 2.0     # HA-Open der laufenden Kerze
                     cache = {"key": key, "ts": ts, "o": o, "h": h, "l": l, "c": c, "run_open": data[1][-1], "sig": prep,
-                             "ema": ema_full, "atr": atr_full, "ang": ang_full}
+                             "ema": ema_full, "atr": atr_full, "ang": ang_full, "c_ind": c_ind, "ha_o": ha_o_run}
                     _EA_CACHE[symbol] = cache
                 else:
                     cache["run_open"] = data[1][-1]
@@ -1737,10 +1778,10 @@ async def ea_step(symbol):
     # --- Sofort-Signal auf der laufenden Kerze
     if p["instant"] and price is not None and (now * 1000 - ts[-1]) / 1000 <= 2 * res_s + 300:
         i = len(c)
-        arrs = (cache["ema"] + [None], cache["atr"] + [None], c, cache["ang"] + [None])
+        arrs = (cache["ema"] + [None], cache["atr"] + [None], cache["c_ind"], cache["ang"] + [None])
         tri_i = None
         for d_ in ("long", "short"):
-            if _ea_cross_price(p, d_, arrs[0], arrs[1], c, arrs[3], i, cache["run_open"], price) is not None:
+            if _ea_cross_price(p, d_, arrs[0], arrs[1], arrs[2], arrs[3], i, cache["run_open"], price, cache["ha_o"]) is not None:
                 tri_i = d_
                 break
         if tri_i is not None and [run_ts, tri_i] not in handled:
@@ -1752,10 +1793,10 @@ async def ea_step(symbol):
     # --- Sofort-Ausstieg (Winkel-Ausstieg) auf der laufenden Kerze
     if p["instant"] and p["exit_mode"] == "angle" and st["position"] is not None and price is not None and (now * 1000 - ts[-1]) / 1000 <= 2 * res_s + 300:
         i = len(c)
-        arrs = (cache["ema"] + [None], cache["atr"] + [None], c, cache["ang"] + [None])
+        arrs = (cache["ema"] + [None], cache["atr"] + [None], cache["c_ind"], cache["ang"] + [None])
         fall = (st["position"] == "long") != p["invert"]
         kind = "fall" if fall else "rise"
-        if _ea_exit_cross(p, kind, arrs[0], arrs[1], c, arrs[3], i, cache["run_open"], price) is not None and [run_ts, "exit-" + kind] not in handled:
+        if _ea_exit_cross(p, kind, arrs[0], arrs[1], arrs[2], arrs[3], i, cache["run_open"], price, cache["ha_o"]) is not None and [run_ts, "exit-" + kind] not in handled:
             handled.append([run_ts, "exit-" + kind])
             del handled[:-20]
             if last is not None:
@@ -1800,7 +1841,7 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
         if p["instant"]:
             sig = ea_signals_instant(o, h, l, c, p)[:7]
         else:
-            b_, s_, xl_, xs_, _a, _e = ea_signals(h, l, c, p)
+            b_, s_, xl_, xs_, _a, _e = ea_signals(h, l, c, p, o)
             sig = (b_, s_, None, xl_, xs_, None, None)
     buy, sell, entry_px, xl, xs, xl_px, xs_px = sig
     if start_i is None:
@@ -1909,7 +1950,7 @@ async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
         "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1),
         "candles_processed": len(ts), "candle_cap": max_candles, "cache_used": False,
         "note": f"EMA {p['ema']}, Winkel über {p['lookback']} Kerzen (Skalierung {p['factor']:g}, ATR {p['atr']}), Signal ab ±{p['deg']:g}°, "
-                f"{'Sofort (während der Kerze, Näherung aus Open/Hoch/Tief)' if p['instant'] else 'Kerzenschluss'}, Ausstieg={p['exit_mode']}"
+                f"{'Heikin-Ashi-Kerzen, ' if p['ha'] else ''}{'Sofort (während der Kerze, Näherung aus Open/Hoch/Tief)' if p['instant'] else 'Kerzenschluss'}, Ausstieg={p['exit_mode']}"
                 f"{', INVERTIERT' if p['invert'] else ''}, Richtung {p['direction']}, SL ${p['sl_usd']:g}, {tp_txt}, Break-Even ab ${p['be_usd']:g}, immer im Trade={p['always']}. "
                 f"SL/TP intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst).",
         "signals_buy": counts["long"], "signals_sell": counts["short"],
@@ -1945,12 +1986,12 @@ def _ea_mc_compute(candles, cfg, combos, base_p, start_i, exclude_top_n, deadlin
 
     def run_one(over):
         p = dict(base_p, **over)
-        key = (p["ema"], p["lookback"], p["factor"], p["deg"], p["atr"], p["exit_deg"], p["instant"])
+        key = (p["ema"], p["lookback"], p["factor"], p["deg"], p["atr"], p["exit_deg"], p["instant"], p["ha"])
         if key not in sig_cache:     # Signale haengen nur von den Winkel-Werten ab, nicht von SL/TP
             if p["instant"]:
                 sig_cache[key] = ea_signals_instant(o, h, l, c, p)[:7]
             else:
-                b_, s_, xl_, xs_, _a, _e = ea_signals(h, l, c, p)
+                b_, s_, xl_, xs_, _a, _e = ea_signals(h, l, c, p, o)
                 sig_cache[key] = (b_, s_, None, xl_, xs_, None, None)
         trades, _cnt = _ea_simulate(candles, cfg, p, sig_cache[key], start_i)
         stt, tr, te = _ea_split_rows(trades, split_ts, exclude_top_n)
@@ -2149,9 +2190,13 @@ def ea_chart_payload(ts, o, h, l, c, cfg, max_bars=1000):
     if n < _ea_warm(p) + 5:
         return None
     m = n - 1
-    buy, sell, xl, xs, ang, ema = ea_signals(h[:m], l[:m], c[:m], p)
+    buy, sell, xl, xs, ang, ema = ea_signals(h[:m], l[:m], c[:m], p, o[:m])
     off = max(0, n - max_bars)
-    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, n)]
+    if p["ha"]:     # im Chart dann auch die Heikin-Ashi-Kerzen zeigen
+        _ho, _hh, _hl, _hc = _ha(o, h, l, c)
+        candles = [{"time": ts[i] // 1000, "open": _ho[i], "high": _hh[i], "low": _hl[i], "close": _hc[i]} for i in range(off, n)]
+    else:
+        candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, n)]
     markers, last_sig = [], None
     for i in range(0, m):
         d_ = "long" if buy[i] else "short" if sell[i] else None
