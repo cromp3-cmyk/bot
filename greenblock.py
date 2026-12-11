@@ -1360,6 +1360,7 @@ def _ea_params(cfg):
         "exit_mode": ex if ex in ("flip", "angle", "sltp_only") else "flip",
         "direction": d if d in ("both", "long", "short") else "both",
         "invert": str(cfg.get("ea_invert", "false")).lower() in ("1", "true", "yes", "on"),
+        "alternate": str(cfg.get("ea_alternate", "true")).lower() in ("1", "true", "yes", "on"),
         "instant": str(cfg.get("ea_instant", "true")).lower() in ("1", "true", "yes", "on"),
         "always": al if al in ("off", "sl", "all") else "off",
         "sl_usd": max(0.0, _fl(cfg, "ea_sl_usd", 0.0)), "tp_usd": max(0.0, _fl(cfg, "ea_tp_usd", 0.0)),
@@ -1533,6 +1534,7 @@ def _ea_clear_levels(st):
 
 def _ea_reset_state(st):
     _ea_clear_levels(st)
+    st["ea_sig_dir"] = None
     st["ea_last_ts"] = None
     st["ea_handled"] = []
 
@@ -1630,6 +1632,12 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
     p = _ea_params(cfg)
     pos = st["position"]
     lbl = f"{round(ang_val, 1)}°" if ang_val is not None else "?"
+    if tri is not None:                 # wie im Pine-Script: "Immer nur Wechsel" - ein gleiches Signal wie das letzte wird ignoriert
+        if p["alternate"] and st.get("ea_sig_dir") == tri:
+            debug_log(f"⏭️ [{symbol}] EMA Winkel: {tri.upper()}-Signal ({lbl}) ignoriert - das letzte Signal war schon {tri.upper()} (nur Wechsel)")
+            tri = None
+        else:
+            st["ea_sig_dir"] = tri
     if tri is not None:
         sig = "LONG" if tri == "long" else "SHORT"
         if p["invert"]:
@@ -1797,7 +1805,7 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
     buy, sell, entry_px, xl, xs, xl_px, xs_px = sig
     if start_i is None:
         start_i = _ea_warm(p)
-    position, trades, counts = None, [], {"long": 0, "short": 0}
+    position, trades, counts, last_sig = None, [], {"long": 0, "short": 0}, None
 
     def open_pos(direction, price, i):
         size = (margin * leverage) / price
@@ -1850,6 +1858,11 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
                     position["sl"], position["prot"] = _gb_be_px(d, position["entry"], position["size"], p), "be"
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         price = entry_px[i] if (entry_px is not None and entry_px[i] is not None and tri is not None) else c[i]
+        if tri is not None:             # "Immer nur Wechsel" wie im Pine-Script
+            if p["alternate"] and tri == last_sig:
+                tri = None
+            else:
+                last_sig = tri
         if tri is None:
             if position is not None and p["exit_mode"] == "angle" and position["entry_i"] < i:
                 if _ea_angle_exit(position["dir"], xl[i], xs[i], p["invert"]):
@@ -2139,12 +2152,14 @@ def ea_chart_payload(ts, o, h, l, c, cfg, max_bars=1000):
     buy, sell, xl, xs, ang, ema = ea_signals(h[:m], l[:m], c[:m], p)
     off = max(0, n - max_bars)
     candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, n)]
-    markers = []
-    for i in range(off, m):
-        if buy[i]:
-            markers.append({"time": ts[i] // 1000, "kind": "long", "price": c[i], "text": f"LONG {round(ang[i])}°"})
-        elif sell[i]:
-            markers.append({"time": ts[i] // 1000, "kind": "short", "price": c[i], "text": f"SHORT {round(ang[i])}°"})
+    markers, last_sig = [], None
+    for i in range(0, m):
+        d_ = "long" if buy[i] else "short" if sell[i] else None
+        if d_ is None or (p["alternate"] and d_ == last_sig):
+            continue
+        last_sig = d_
+        if i >= off:
+            markers.append({"time": ts[i] // 1000, "kind": d_, "price": c[i], "text": f"{d_.upper()} {round(ang[i])}°"})
     ema_line = [{"time": ts[i] // 1000, "value": round(ema[i], 8)} for i in range(off, m)]
     return {"candles": candles, "wt1": [], "wt2": [], "markers": markers, "levels": [], "boxes": [],
             "gb_lines": [{"key": "ea_ema", "label": f"EMA {p['ema']}", "data": ema_line}],
