@@ -192,6 +192,9 @@ def hk_signals(o, h, l, c, v, cfg):
         ws_ = [x is not None and x > hp["wa_lvl"] for x in wh]
     buy = [i >= warm and in_l[i] and rl[i] and wl_[i] for i in range(n)]
     sell = [i >= warm and in_s[i] and rs[i] and ws_[i] for i in range(n)]
+    # nur die ERSTE Kerze eines Aufenthalts in der Wolke zaehlt (sonst gaebe es nach jedem Exit sofort wieder ein Signal in dieselbe Richtung)
+    buy = [buy[i] and not (i > 0 and buy[i - 1]) for i in range(n)]
+    sell = [sell[i] and not (i > 0 and sell[i - 1]) for i in range(n)]
     last = n - 1
     info = {"long": {"cloud": in_l[last], "rsi": rl[last], "wave": wl_[last]}, "short": {"cloud": in_s[last], "rsi": rs[last], "wave": ws_[last]}} if n else {}
     return buy, sell, info, bands
