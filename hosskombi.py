@@ -223,7 +223,7 @@ def hk_filter_sig(sig, arm_l, arm_s, instant):
     return nb, ns, px, xl, xs, xlp, xsp
 
 
-NATIVE_TF = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "8h": 28800, "12h": 43200, "1d": 86400}
+NATIVE_TF = {"1s": 1, "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "8h": 28800, "12h": 43200, "1d": 86400}
 
 
 def _pair(symbol):
@@ -287,11 +287,53 @@ def _agg_vol(d, res_seconds):
     return out_t, out_o, out_h, out_l, out_c, out_v
 
 
+_S1_CACHE = {}
+
+
+async def _fetch_1s(symbol, start_ms, now_ms):
+    """1-Sekunden-Kerzen (nur Binance-Spot) mit Zwischenspeicher: nach dem ersten Abruf werden nur noch die neuen Sekunden nachgeladen."""
+    key = _pair(symbol)
+    c = _S1_CACHE.get(key)
+    if c and c["lo"] <= start_ms + 2000 and c["hi"] >= now_ms - 600_000:
+        d = await hk_fetch_range(symbol, "1s", c["hi"] - 3000, now_ms, "spot")
+        if d is None:
+            return None
+        for i, t in enumerate(d[0]):
+            c["rows"][t] = (d[1][i], d[2][i], d[3][i], d[4][i], d[5][i])
+    else:
+        d = await hk_fetch_range(symbol, "1s", start_ms, now_ms, "spot")
+        if d is None:
+            return None
+        c = {"rows": {t: (d[1][i], d[2][i], d[3][i], d[4][i], d[5][i]) for i, t in enumerate(d[0])}}
+        _S1_CACHE[key] = c
+    ks = sorted(c["rows"])
+    cut = start_ms - 60_000
+    for t in ks:
+        if t < cut:
+            del c["rows"][t]
+    ks = sorted(c["rows"])
+    if not ks:
+        return None
+    c["lo"], c["hi"] = ks[0], ks[-1]
+    return ks, [c["rows"][t][0] for t in ks], [c["rows"][t][1] for t in ks], [c["rows"][t][2] for t in ks], [c["rows"][t][3] for t in ks], [c["rows"][t][4] for t in ks]
+
+
 async def hk_fetch_vol(symbol, resolution, count_back, res_seconds, market_type="spot"):
     """Kerzen MIT Volumen -> (ts, o, h, l, c, vol); die letzte ist die laufende Kerze (fehlt sie, wird sie kuenstlich angehaengt).
     Direkt von Binance (beliebig viele Kerzen); Zeitrahmen ausserhalb der Binance-Intervalle (z.B. 8m, 110m) werden aus 1m-Kerzen gebaut.
     Faellt das aus, wird die Bot-Funktion strategies.fetch_candles_binance_vol (max. 1000 Kerzen) benutzt."""
     now_ms = int(time.time() * 1000)
+    if res_seconds < 60:                    # Sekunden-Zeitrahmen (5s, 15s, 30s ...): aus 1s-Kerzen von Binance-Spot gebaut
+        start = (now_ms - (count_back + 2) * res_seconds * 1000) // (res_seconds * 1000) * (res_seconds * 1000)
+        d = await _fetch_1s(symbol, start, now_ms)
+        if d is None:
+            return None
+        d = _agg_vol(d, res_seconds)
+        ts, o, h, l, c, v = (list(x)[-(count_back + 1):] for x in d)
+        step = res_seconds * 1000
+        if ts[-1] + step <= now_ms:
+            ts.append(ts[-1] + step); o.append(c[-1]); h.append(c[-1]); l.append(c[-1]); c.append(c[-1]); v.append(0.0)
+        return ts, o, h, l, c, v
     native = resolution in NATIVE_TF
     base = resolution if native else "1m"
     base_s = NATIVE_TF[base]
@@ -427,8 +469,8 @@ async def hk_step(symbol):
     p = G._ea_params(cfg)
     hp = hk_params(cfg)
     resolution = cfg.get("hk_resolution", "5m")
-    if not G._ea_res_ok(resolution) or resolution in G.SUB_MINUTE_RESOLUTIONS:
-        resolution = "1m" if resolution in G.SUB_MINUTE_RESOLUTIONS else "5m"
+    if not G._ea_res_ok(resolution):
+        resolution = "5m"
     res_s = G._res_seconds(resolution)
     price = st.get("last_price")
     if st["position"] is not None:
@@ -488,16 +530,20 @@ async def run_hk_backtest(symbol, cfg, days, exclude_top_n=1):
     import greenblock as G
     max_candles = G.BACKTEST_MAX_CANDLES.get("green_block", 100_000)
     resolution = cfg.get("hk_resolution", "5m")
-    if not G._ea_res_ok(resolution) or resolution in G.SUB_MINUTE_RESOLUTIONS:
-        resolution = "1m" if resolution in G.SUB_MINUTE_RESOLUTIONS else "5m"
+    if not G._ea_res_ok(resolution):
+        resolution = "5m"
     p = G._ea_params(cfg)
     hp = hk_params(cfg)
     res_s = G._res_seconds(resolution)
     want = int(min(max_candles, max(1, days * 86400 // res_s)))
+    sec_txt = ""
+    if res_s < 60 and want > 20000:
+        want = 20000
+        sec_txt = f"Bei Sekunden-Zeitrahmen ist der Backtest auf {want} Kerzen (≈ {want * res_s / 86400:.1f} Tage) begrenzt (Binance liefert nur 1-Sekunden-Kerzen, nur Spot). "
     vd = await hk_fetch_vol(symbol, resolution, want, res_s, cfg.get("binance_market_type", "spot"))
     if not vd:
         return {"error": "Keine Kerzen mit Volumen erhalten (Hoss Kombi braucht Volumen, Quelle: Binance)."}
-    short_txt = f"ACHTUNG: nur {len(vd[4]) - 1} von {want} gewünschten Kerzen erhalten. " if len(vd[4]) - 1 < want * 0.95 else ""
+    short_txt = sec_txt + f"ACHTUNG: nur {len(vd[4]) - 1} von {want} gewünschten Kerzen erhalten. " if len(vd[4]) - 1 < want * 0.95 else ""
     candles = tuple(x[:-1] for x in vd)         # die (laufende) letzte Kerze weglassen
     ts, o, h, l, c, v = candles
     if len(c) < hk_warm(hp) + 50:

@@ -511,8 +511,8 @@ async def rz_step(symbol):
     p = G._ea_params(cfg)
     rp = rz_params(cfg)
     resolution = cfg.get("rz_resolution", "5m")
-    if not G._ea_res_ok(resolution) or resolution in G.SUB_MINUTE_RESOLUTIONS:
-        resolution = "1m" if resolution in G.SUB_MINUTE_RESOLUTIONS else "5m"
+    if not G._ea_res_ok(resolution):
+        resolution = "5m"
     res_s = G._res_seconds(resolution)
     price = st.get("last_price")
     if st["position"] is not None:
@@ -520,7 +520,7 @@ async def rz_step(symbol):
     last = st.get("rz_last_ts")
     cache = _RZ_CACHE.get(symbol)
     if cache is None or last is None or ((res_s <= 60 or (now % res_s) < 8) and now - st.get("rz_fetch_t", 0.0) >= 4):
-        data = await hk_fetch_vol(symbol, resolution, rz_need(rp), res_s, cfg.get("binance_market_type", "spot"))
+        data = await hk_fetch_vol(symbol, resolution, rz_need(rp) if res_s >= 60 else min(rz_need(rp), 1500), res_s, cfg.get("binance_market_type", "spot"))
         st["rz_fetch_t"] = now
         if data and len(data[4]) > rz_warm(rp) + 3:
             ts, o, h, l, c = (x[:-1] for x in data[:5])
@@ -565,16 +565,20 @@ async def run_rz_backtest(symbol, cfg, days, exclude_top_n=1):
     from hosskombi import hk_fetch_vol
     max_candles = G.BACKTEST_MAX_CANDLES.get("green_block", 100_000)
     resolution = cfg.get("rz_resolution", "5m")
-    if not G._ea_res_ok(resolution) or resolution in G.SUB_MINUTE_RESOLUTIONS:
-        resolution = "1m" if resolution in G.SUB_MINUTE_RESOLUTIONS else "5m"
+    if not G._ea_res_ok(resolution):
+        resolution = "5m"
     p = G._ea_params(cfg)
     rp = rz_params(cfg)
     res_s = G._res_seconds(resolution)
     want = int(min(max_candles, max(1, days * 86400 // res_s)))
+    sec_txt = ""
+    if res_s < 60 and want > 20000:
+        want = 20000
+        sec_txt = f"Bei Sekunden-Zeitrahmen ist der Backtest auf {want} Kerzen (≈ {want * res_s / 86400:.1f} Tage) begrenzt (Binance liefert nur 1-Sekunden-Kerzen, nur Spot). "
     vd = await hk_fetch_vol(symbol, resolution, want, res_s, cfg.get("binance_market_type", "spot"))
     if not vd:
         return {"error": "Keine Kerzen mit Volumen erhalten (Recovery Zones braucht Volumen, Quelle: Binance)."}
-    short_txt = f"ACHTUNG: nur {len(vd[4]) - 1} von {want} gewünschten Kerzen erhalten. " if len(vd[4]) - 1 < want * 0.95 else ""
+    short_txt = sec_txt + f"ACHTUNG: nur {len(vd[4]) - 1} von {want} gewünschten Kerzen erhalten. " if len(vd[4]) - 1 < want * 0.95 else ""
     candles = tuple(x[:-1] for x in vd)
     ts, o, h, l, c, v = candles
     if len(c) < rz_warm(rp) + 50:
