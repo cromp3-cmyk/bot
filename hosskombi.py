@@ -41,7 +41,7 @@ def hk_params(cfg):
         "wa_mode": wm if wm in WAVE_MODES else "any",
         "n1": max(1, int(_f(cfg, "hk_n1", 10))), "n2": max(1, int(_f(cfg, "hk_n2", 21))), "sig": max(1, int(_f(cfg, "hk_sig", 4))),
         "wscale": max(0.5, min(3.0, _f(cfg, "hk_wscale", 1.35))), "wsrc": ws if ws in SRC_CHOICES else "close",
-        "tp1_pct": max(1.0, min(100.0, _f(cfg, "hk_tp1_pct", 50))), "be_half": _b(cfg, "hk_be_half", "false"), "tp_band": 3 if str(cfg.get("hk_tp_band", "2")) == "3" else 2,
+        "tp1_pct": max(1.0, min(100.0, _f(cfg, "hk_tp1_pct", 50))), "be_half": _b(cfg, "hk_be_half", "false"), "mid_pct": max(0.0, _f(cfg, "hk_mid_band_pct", 0.0)), "tp_band": 3 if str(cfg.get("hk_tp_band", "2")) == "3" else 2,
     }
 
 
@@ -311,7 +311,9 @@ def hk_bands_at(bands, i, hp):
     if bands is None or i < 0 or i >= len(bands["mid"]) or bands["mid"][i] is None:
         return None
     k = hp["tp_band"]
-    return {"mid": bands["mid"][i], "up": bands["up%d" % k][i], "lo": bands["lo%d" % k][i]}
+    mid = bands["mid"][i]
+    w = hp["mid_pct"] / 100.0       # Band um die Mittellinie (+/- Prozent): Long-TP1 am unteren, Short-TP1 am oberen Rand
+    return {"mid": mid, "mid_lo": mid * (1 - w), "mid_hi": mid * (1 + w), "up": bands["up%d" % k][i], "lo": bands["lo%d" % k][i]}
 
 
 def hk_ladder(direction, entry, b, hp):
@@ -321,12 +323,13 @@ def hk_ladder(direction, entry, b, hp):
         return []
     long_ = direction == "long"
     opp = b["up"] if long_ else b["lo"]
+    tp1 = b["mid_lo"] if long_ else b["mid_hi"]
 
     def ok(x, ref):
         return x is not None and ((x > ref) if long_ else (x < ref))
     out = []
-    if ok(b["mid"], entry):
-        out.append([b["mid"], hp["tp1_pct"]])
+    if ok(tp1, entry):
+        out.append([tp1, hp["tp1_pct"]])
     if ok(opp, entry) and (not out or ok(opp, out[-1][0])):
         out.append([opp, 100.0])
     if out:
@@ -335,10 +338,10 @@ def hk_ladder(direction, entry, b, hp):
 
 
 def hk_half_trigger(direction, entry, b):
-    """Kurs auf halbem Weg vom Einstieg zur VWAP-Mittellinie (nur, wenn die Mittellinie noch vor dem Kurs liegt), sonst None."""
+    """Kurs auf halbem Weg vom Einstieg zum TP1 (Mittellinie bzw. Rand des Bandes darum; nur, wenn das Ziel noch vor dem Kurs liegt), sonst None."""
     if not b or b.get("mid") is None:
         return None
-    mid = b["mid"]
+    mid = b["mid_lo"] if direction == "long" else b["mid_hi"]       # TP1-Ziel (Rand des Bandes um die Mittellinie)
     if (direction == "long" and mid <= entry) or (direction == "short" and mid >= entry):
         return None
     return entry + (mid - entry) / 2.0

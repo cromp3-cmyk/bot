@@ -2139,7 +2139,7 @@ async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
     stats = summarize_backtest_trades(trades, exclude_top_n)
     tp_txt = f"TP1 ${p['tp1_usd']:g}/TP2 ${p['tp2_usd']:g}/TP3 ${p['tp3_usd']:g}" if p["tp_mode"] == "partial" else f"TP ${p['tp_usd']:g}"
     if hk:
-        tp_txt = f"TP1 = VWAP-Mittellinie ({hk_params(cfg)['tp1_pct']:g} %), danach SL auf Einstieg, TP2 = gegenüberliegendes Band (Dev {hk_params(cfg)['tp_band']}){', Break-Even auf halbem Weg zur Mittellinie' if hk_params(cfg)['be_half'] else ''}"
+        tp_txt = f"TP1 = {'Band um die VWAP-Mittellinie ±' + format(hk_params(cfg)['mid_pct'], 'g') + ' % (Long: unterer, Short: oberer Rand)' if hk_params(cfg)['mid_pct'] > 0 else 'VWAP-Mittellinie'} ({hk_params(cfg)['tp1_pct']:g} %), danach SL auf Einstieg, TP2 = gegenüberliegendes Band (Dev {hk_params(cfg)['tp_band']}){', Break-Even auf halbem Weg zum TP1' if hk_params(cfg)['be_half'] else ''}"
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1),
