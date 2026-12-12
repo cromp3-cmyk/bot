@@ -540,7 +540,7 @@ async def gb_poll_loop(symbol):
     while True:
         try:
             cfg = b["config"]
-            if cfg["entry_mode"] == "ema_angle":      # eigene Strategie "EMA Winkel"
+            if cfg["entry_mode"] in ("ema_angle", "hoss_kombi"):      # eigene Strategien "EMA Winkel" / "Hoss Kombi" (gleiche Engine)
                 await ea_step(symbol)
                 await asyncio.sleep(1.0)
                 continue
@@ -1350,7 +1350,9 @@ def _ea_params(cfg):
     d = cfg.get("ea_direction", "both")
     tm = cfg.get("ea_tp_mode", "single")
     al = cfg.get("ea_always_in", "off")
+    hk = cfg.get("entry_mode") == "hoss_kombi"        # Hoss Kombi: TP1 = VWAP-Mittellinie, TP2 = gegenueberliegendes Band (statt $-TPs)
     return {
+        "hk": hk,
         "ema": max(1, min(500, int(_fl(cfg, "ea_ema_len", 9)))),
         "lookback": max(1, min(100, int(_fl(cfg, "ea_lookback", 3)))),
         "factor": max(0.1, _fl(cfg, "ea_factor", 10.0)),
@@ -1364,8 +1366,8 @@ def _ea_params(cfg):
         "instant": str(cfg.get("ea_instant", "true")).lower() in ("1", "true", "yes", "on"),
         "ha": str(cfg.get("ea_heikin", "false")).lower() in ("1", "true", "yes", "on"),
         "always": al if al in ("off", "sl", "all") else "off",
-        "sl_usd": max(0.0, _fl(cfg, "ea_sl_usd", 0.0)), "tp_usd": max(0.0, _fl(cfg, "ea_tp_usd", 0.0)),
-        "tp_mode": tm if tm in ("single", "partial") else "single",
+        "sl_usd": max(0.0, _fl(cfg, "ea_sl_usd", 0.0)), "tp_usd": 0.0 if hk else max(0.0, _fl(cfg, "ea_tp_usd", 0.0)),
+        "tp_mode": "single" if hk else (tm if tm in ("single", "partial") else "single"),
         "tp1_usd": max(0.0, _fl(cfg, "ea_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "ea_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "ea_tp3_usd", 15.0)),
         "tp1_pct": max(1.0, min(100.0, _fl(cfg, "ea_tp1_pct", 33))), "tp2_pct": max(1.0, min(100.0, _fl(cfg, "ea_tp2_pct", 33))),
         "be_deg": max(0.0, min(89.0, _fl(cfg, "ea_be_deg", 0.0))), "be_usd": max(0.0, _fl(cfg, "ea_be_trigger_usd", 0.0)), "be_plus": max(0.0, _fl(cfg, "ea_be_plus_usd", 0.0)),
@@ -1609,6 +1611,11 @@ def _ea_set_levels(st, cfg, target, price):
     p = _ea_params(cfg)
     st["ea_sl_price"], st["ea_tp_price"] = _gb_levels(target, entry, size, p)
     lad = _gb_ladder(target, entry, size, p)
+    if p["hk"]:
+        from hosskombi import hk_ladder, hk_params
+        lad = hk_ladder(target, entry, st.get("hk_bands"), hk_params(cfg))
+        if lad:
+            debug_log("🎯 Hoss Kombi TP-Leiter: " + ", ".join(f"TP{k + 1} {round(px, 6)} ({pc:g}%)" for k, (px, pc) in enumerate(lad)) + " - SL auf Einstieg nach TP1" if len(lad) > 1 else "🎯 Hoss Kombi: nur ein TP-Ziel vor dem Kurs: " + str(round(lad[0][0], 6)))
     st["ea_tps"], st["ea_tp_pcts"], st["ea_tp_done"], st["ea_be"] = [x[0] for x in lad], [x[1] for x in lad], 0, False
 
 
@@ -1756,6 +1763,9 @@ async def ea_step(symbol):
     resolution = cfg.get("ea_resolution", "5m")
     if not _ea_res_ok(resolution):
         resolution = "5m"
+    hk = cfg.get("entry_mode") == "hoss_kombi"        # Hoss Kombi: Signal nur, wenn vorher scharf (Wolke / OBV-RSI / Wellenanker)
+    if hk and resolution in SUB_MINUTE_RESOLUTIONS:   # die Scharfschaltung braucht Volumen -> erst ab 1 Minute
+        resolution = "1m"
     res_s = _res_seconds(resolution)
     price = st.get("last_price")
     if st["position"] is not None:
@@ -1765,7 +1775,11 @@ async def ea_step(symbol):
     if cache is None or last is None or res_s <= 60 or (now % res_s) < 6:
         need = min(1000, max(300, _ea_warm(p) * 3))
         data = None
-        if resolution in SUB_MINUTE_RESOLUTIONS:        # Sekunden-Kerzen baut der Bot selbst aus den Live-Preisen
+        if hk:
+            from hosskombi import hk_fetch_vol, hk_warm, hk_params
+            need = min(1000, max(need, hk_warm(hk_params(cfg)) + 50))
+            data = await hk_fetch_vol(symbol, resolution, need, res_s)
+        elif resolution in SUB_MINUTE_RESOLUTIONS:        # Sekunden-Kerzen baut der Bot selbst aus den Live-Preisen
             sec_len = SUB_MINUTE_RESOLUTIONS[resolution]
             local = get_seconds_candles(st, sec_len, need)
             if local and local[0]:
@@ -1783,7 +1797,8 @@ async def ea_step(symbol):
             age = (now * 1000 - ts[-1]) / 1000
             plausible = price is None or not c[-1] or abs(c[-1] - price) / price * 100 <= 2.0
             if age <= 300 + res_s and plausible:
-                key = (ts[-1], p["ema"], p["lookback"], p["factor"], p["atr"], p["deg"], p["exit_deg"], p["ha"])
+                key = (ts[-1], p["ema"], p["lookback"], p["factor"], p["atr"], p["deg"], p["exit_deg"], p["ha"], hk,
+                       tuple(sorted((k_, str(v_)) for k_, v_ in cfg.items() if k_.startswith("hk_"))) if hk else None)
                 if cache is None or cache.get("key") != key:
                     prep = await asyncio.to_thread(ea_signals, h, l, c, p, o)
                     ang_full, ema_full, atr_full = await asyncio.to_thread(ea_series, h, l, c, p, o)
@@ -1793,8 +1808,16 @@ async def ea_step(symbol):
                         _ho, _hh, _hl, _hc = _ha(o, h, l, c)
                         c_ind = _hc
                         ha_o_run = (_ho[-1] + _hc[-1]) / 2.0     # HA-Open der laufenden Kerze
+                    arm_l = arm_s = None
+                    if hk:
+                        from hosskombi import hk_arming
+                        arm_l, arm_s, hk_info, hk_bands = await asyncio.to_thread(hk_arming, o, h, l, c, [x for x in data[5][:-1]], cfg)
+                        st["hk_info"] = hk_info
+                        from hosskombi import hk_bands_at, hk_params as _hkp
+                        st["hk_bands"] = hk_bands_at(hk_bands, len(c) - 1, _hkp(cfg))
                     cache = {"key": key, "ts": ts, "o": o, "h": h, "l": l, "c": c, "run_open": data[1][-1], "sig": prep,
-                             "ema": ema_full, "atr": atr_full, "ang": ang_full, "c_ind": c_ind, "ha_o": ha_o_run}
+                             "ema": ema_full, "atr": atr_full, "ang": ang_full, "c_ind": c_ind, "ha_o": ha_o_run,
+                             "arm_l": arm_l, "arm_s": arm_s}
                     _EA_CACHE[symbol] = cache
                 else:
                     cache["run_open"] = data[1][-1]
@@ -1811,6 +1834,8 @@ async def ea_step(symbol):
         tri_i = None
         for d_ in ("long", "short"):
             if _ea_cross_price(p, d_, arrs[0], arrs[1], arrs[2], arrs[3], i, cache["run_open"], price, cache["ha_o"]) is not None:
+                if hk and not (cache["arm_l"] if d_ == "long" else cache["arm_s"])[-1]:
+                    continue        # Hoss Kombi: Signal zaehlt nur, wenn zuletzt (letzte geschlossene Kerze) scharf
                 tri_i = d_
                 break
         if tri_i is not None and [run_ts, tri_i] not in handled:
@@ -1862,7 +1887,7 @@ async def ea_step(symbol):
     if last is not None and ts[-1] <= last:
         if now - st.get("ea_hb", 0.0) > 300:
             st["ea_hb"] = now
-            debug_log(f"🟢 [{symbol}] EMA Winkel läuft ({resolution}, EMA {p['ema']}, Schwelle ±{p['deg']:g}°{', invertiert' if p['invert'] else ''}{', Sofort' if p['instant'] else ''}): "
+            debug_log(f"🟢 [{symbol}] {'Hoss Kombi' if hk else 'EMA Winkel'} läuft ({resolution}, EMA {p['ema']}, Schwelle ±{p['deg']:g}°{', invertiert' if p['invert'] else ''}{', Sofort' if p['instant'] else ''}): "
                       f"Position={st['position'] or 'flach'}, Winkel={round(ang[-1], 1) if ang[-1] is not None else 'n/a'}°, Preis={price}")
         return
     first = last is None
@@ -1870,11 +1895,18 @@ async def ea_step(symbol):
     st["ea_last_ts"] = ts[-1]
     if first:
         st["ea_hb"] = now
-        debug_log(f"🟢 [{symbol}] EMA Winkel gestartet ({resolution}, EMA {p['ema']}, Schwelle ±{p['deg']:g}°{', Sofort' if p['instant'] else ''}): "
+        if hk and st.get("hk_info"):
+            inf = st["hk_info"]
+            debug_log(f"🧩 [{symbol}] Hoss Kombi Scharfschaltung jetzt - LONG: Wolke {'✔' if inf['long']['cloud'] else '✖'} OBV-RSI {'✔' if inf['long']['rsi'] else '✖'} Welle {'✔' if inf['long']['wave'] else '✖'} | "
+                      f"SHORT: Wolke {'✔' if inf['short']['cloud'] else '✖'} OBV-RSI {'✔' if inf['short']['rsi'] else '✖'} Welle {'✔' if inf['short']['wave'] else '✖'}")
+        debug_log(f"🟢 [{symbol}] {'Hoss Kombi' if hk else 'EMA Winkel'} gestartet ({resolution}, EMA {p['ema']}, Schwelle ±{p['deg']:g}°{', Sofort' if p['instant'] else ''}): "
                   f"Winkel jetzt {round(ang[-1], 1) if ang[-1] is not None else 'n/a'}°, wartet auf die nächste Kreuzung")
         return
     for i in new_idx:
         tri_c = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
+        if hk and tri_c is not None and not (cache["arm_l"] if tri_c == "long" else cache["arm_s"])[i]:
+            debug_log(f"⏭️ [{symbol}] Hoss Kombi: {tri_c.upper()}-Signal ({round(ang[i], 1)}°) nicht scharf - ignoriert (Wolke/OBV-RSI/Wellenanker nicht alle erfüllt)")
+            tri_c = None
         if p["instant"] and tri_c is not None and [ts[i], tri_c] in handled:
             continue        # schon beim Kreuzen sofort gehandelt (Kerzenzeit = Zeit der damals laufenden Kerze)
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
@@ -1885,7 +1917,7 @@ async def ea_step(symbol):
         await _ea_signal(symbol, tri_c, xl_i, xs_i, px, ang[i])
 
 
-def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
+def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None):
     """Backtest-Gegenstueck zu _ea_signal/_ea_sl_tp: Einstieg/Wechsel zum Schlusskurs (bzw. Sofort-Kreuzungskurs), SL/TP ab der naechsten
     Kerze ueber Hoch/Tief (SL gewinnt bei Gleichzeitigkeit)."""
     ts, o, h, l, c = candles[0], candles[1], candles[2], candles[3], candles[4]
@@ -1908,7 +1940,7 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None):
         sl, tp = _gb_levels(direction, price, size, p)
         counts[direction] += 1
         return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp,
-                "tps": _gb_ladder(direction, price, size, p), "done": 0, "prot": False}
+                "tps": (lv_fn(direction, price, i) if lv_fn else _gb_ladder(direction, price, size, p)), "done": 0, "prot": False}
 
     for i in range(max(start_i, 1), n):
         if position is not None and position["entry_i"] < i:
@@ -2000,20 +2032,63 @@ async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
     if resolution in SUB_MINUTE_RESOLUTIONS:
         max_candles = min(max_candles, 5000)
     p = _ea_params(cfg)
-    candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
-    if err:
-        return {"error": err}
+    hk = cfg.get("entry_mode") == "hoss_kombi"
+    hk_txt = ""
+    if hk:
+        from hosskombi import hk_fetch_vol, hk_arming, hk_filter_sig, hk_warm, hk_params
+        if resolution in SUB_MINUTE_RESOLUTIONS:
+            resolution = "1m"
+        res_s_ = _res_seconds(resolution)
+        want = int(min(max_candles, max(1, days * 86400 // res_s_)))
+        vd = await hk_fetch_vol(symbol, resolution, want, res_s_)
+        if not vd:
+            return {"error": "Keine Kerzen mit Volumen erhalten (Hoss Kombi braucht Volumen)."}
+        candles = tuple(x[:-1] for x in vd)         # die (laufende) letzte Kerze weglassen
+    else:
+        candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
+        if err:
+            return {"error": err}
     if not candles or len(candles[4]) < _ea_warm(p) + 50:
         return {"error": "Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten."}
     ts = candles[0]
-    trades, counts = await asyncio.to_thread(_ea_simulate, candles, cfg, p)
+    sig_ = None
+    bands_box = []
+    lv_fn = None
+    if hk:
+        o_, h_, l_, c_, v_ = candles[1], candles[2], candles[3], candles[4], candles[5]
+        if len(c_) < hk_warm(hk_params(cfg)) + 50:
+            return {"error": "Zu wenig historische Kerzen für die Scharfschaltung (Wolke/OBV-RSI/Wellenanker) erhalten."}
+
+        def _hk_sig():
+            if p["instant"]:
+                raw = ea_signals_instant(o_, h_, l_, c_, p)[:7]
+            else:
+                b0, s0, xl0, xs0, _a0, _e0 = ea_signals(h_, l_, c_, p, o_)
+                raw = (b0, s0, None, xl0, xs0, None, None)
+            al, as_, info, bands_ = hk_arming(o_, h_, l_, c_, v_, cfg)
+            bands_box.append(bands_)
+            n_raw = (sum(1 for x in raw[0] if x), sum(1 for x in raw[1] if x))
+            fs = hk_filter_sig(raw, al, as_, p["instant"])
+            return fs, n_raw, (sum(1 for x in fs[0] if x), sum(1 for x in fs[1] if x))
+        sig_, n_raw, n_arm = await asyncio.to_thread(_hk_sig)
+        _hp = hk_params(cfg)
+        _sh = 1 if p["instant"] else 0
+
+        def lv_fn(direction, price, i):
+            from hosskombi import hk_bands_at, hk_ladder
+            return hk_ladder(direction, price, hk_bands_at(bands_box[0], i - _sh, _hp), _hp)
+        hk_txt = (f"HOSS KOMBI: nur scharfe Signale (Wolke {'an' if hk_params(cfg)['cloud_on'] else 'aus'}, OBV-RSI {'an' if hk_params(cfg)['rsi_on'] else 'aus'}, "
+                  f"Wellenanker {'an' if hk_params(cfg)['wave_on'] else 'aus'}): von {n_raw[0]} Long-/{n_raw[1]} Short-Kreuzungen waren {n_arm[0]}/{n_arm[1]} scharf. ")
+    trades, counts = await asyncio.to_thread(_ea_simulate, candles, cfg, p, sig_, None, lv_fn)
     stats = summarize_backtest_trades(trades, exclude_top_n)
     tp_txt = f"TP1 ${p['tp1_usd']:g}/TP2 ${p['tp2_usd']:g}/TP3 ${p['tp3_usd']:g}" if p["tp_mode"] == "partial" else f"TP ${p['tp_usd']:g}"
+    if hk:
+        tp_txt = f"TP1 = VWAP-Mittellinie ({hk_params(cfg)['tp1_pct']:g} %), danach SL auf Einstieg, TP2 = gegenüberliegendes Band (Dev {hk_params(cfg)['tp_band']})"
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1),
         "candles_processed": len(ts), "candle_cap": max_candles, "cache_used": False,
-        "note": f"EMA {p['ema']}, Winkel über {p['lookback']} Kerzen (Skalierung {p['factor']:g}, ATR {p['atr']}), Signal ab ±{p['deg']:g}°, "
+        "note": f"{hk_txt}EMA {p['ema']}, Winkel über {p['lookback']} Kerzen (Skalierung {p['factor']:g}, ATR {p['atr']}), Signal ab ±{p['deg']:g}°, "
                 f"{'Heikin-Ashi-Kerzen, ' if p['ha'] else ''}{'Sofort (während der Kerze, Näherung aus Open/Hoch/Tief)' if p['instant'] else 'Kerzenschluss'}, Ausstieg={p['exit_mode']}"
                 f"{', INVERTIERT' if p['invert'] else ''}, Richtung {p['direction']}, SL ${p['sl_usd']:g}, {tp_txt}, Break-Even ab ${p['be_usd']:g}{f", Break-Even wenn Winkel unter {p['be_deg']:g}° fällt" if p['be_deg'] > 0 else ""}, immer im Trade={p['always']}. "
                 f"SL/TP intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst).",
