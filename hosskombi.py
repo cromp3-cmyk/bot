@@ -41,13 +41,14 @@ def hk_params(cfg):
         "wa_mode": wm if wm in WAVE_MODES else "any",
         "n1": max(1, int(_f(cfg, "hk_n1", 10))), "n2": max(1, int(_f(cfg, "hk_n2", 21))), "sig": max(1, int(_f(cfg, "hk_sig", 4))),
         "wscale": max(0.5, min(3.0, _f(cfg, "hk_wscale", 1.35))), "wsrc": ws if ws in SRC_CHOICES else "close",
+        "sl_mode": "band" if str(cfg.get("hk_sl_mode", "usd")) == "band" else "usd", "sl_buf": max(0.0, _f(cfg, "hk_sl_buf_pct", 0.0)),
         "tp1_pct": max(1.0, min(100.0, _f(cfg, "hk_tp1_pct", 50))), "be_half": _b(cfg, "hk_be_half", "false"), "mid_pct": max(0.0, _f(cfg, "hk_mid_band_pct", 0.0)), "tp_band": 3 if str(cfg.get("hk_tp_band", "2")) == "3" else 2,
     }
 
 
 def hk_warm(hp):
     """Kerzen, die mindestens da sein muessen, bis alle aktiven Bedingungen rechnen koennen."""
-    return max(hp["length"] + hp["cloud_look"], hp["rsi_len"] + hp["rsi_look"] + 2, (hp["n1"] + hp["n2"]) * 3 + hp["wa_look"]) + 5
+    return max(hp["length"] + 2, hp["rsi_len"] + hp["rsi_look"] + 2, (hp["n1"] + hp["n2"]) * 3 + hp["wa_look"]) + 5
 
 
 def _ema(vals, n):
@@ -168,35 +169,44 @@ def _wave(o, h, l, c, hp):
     return w1, w2
 
 
-def hk_arming(o, h, l, c, v, cfg):
-    """Scharfschaltung je Kerze (am Kerzenschluss, inkl. der Kerze selbst): -> (arm_long, arm_short, info, bands)
-    info = Einzelbedingungen der LETZTEN Kerze (fuer das Log); bands = VWAP-Mittellinie und Baender je Kerze (fuer die Take-Profits)."""
+def hk_signals(o, h, l, c, v, cfg):
+    """Signale auf Kerzenschluss: eine Kerze, die IN DER WOLKE schliesst (Close zwischen Dev 2 und Dev 3; unten = Long, oben = Short), und zwar nur,
+    wenn OBV-RSI und Wellenanker (soweit aktiv) erfuellt sind. -> (buy, sell, info, bands); info = Einzelbedingungen der LETZTEN Kerze."""
     hp = hk_params(cfg)
     n = len(c)
     warm = hk_warm(hp)
-    ok_l = {"cloud": [True] * n, "rsi": [True] * n, "wave": [True] * n}
-    ok_s = {"cloud": [True] * n, "rsi": [True] * n, "wave": [True] * n}
-    in_l, in_s, bands = _cloud_flags(c, v, hp)      # die Baender braucht auch der Take-Profit
-    if hp["cloud_on"]:
-        ok_l["cloud"], ok_s["cloud"] = _window_any(in_l, hp["cloud_look"]), _window_any(in_s, hp["cloud_look"])
+    in_l, in_s, bands = _cloud_flags(c, v, hp)
+    rl, rs, wl_, ws_ = [True] * n, [True] * n, [True] * n, [True] * n
     if hp["rsi_on"]:
         r = _obv_rsi(c, v, hp["rsi_len"])
         lo, hi = _roll_extreme(r, hp["rsi_look"], True), _roll_extreme(r, hp["rsi_look"], False)
-        ok_l["rsi"] = [x is not None and x < hp["rsi_lo"] for x in lo]
-        ok_s["rsi"] = [x is not None and x > hp["rsi_hi"] for x in hi]
+        rl = [x is not None and x < hp["rsi_lo"] for x in lo]
+        rs = [x is not None and x > hp["rsi_hi"] for x in hi]
     if hp["wave_on"]:
         w1, w2 = _wave(o, h, l, c, hp)
         m = hp["wa_mode"]
         low_src = [min(w1[i], w2[i]) if m == "any" else max(w1[i], w2[i]) if m == "both" else w1[i] if m == "wt1" else w2[i] for i in range(n)]
         high_src = [max(w1[i], w2[i]) if m == "any" else min(w1[i], w2[i]) if m == "both" else w1[i] if m == "wt1" else w2[i] for i in range(n)]
         wl, wh = _roll_extreme(low_src, hp["wa_look"], True), _roll_extreme(high_src, hp["wa_look"], False)
-        ok_l["wave"] = [x is not None and x < -hp["wa_lvl"] for x in wl]
-        ok_s["wave"] = [x is not None and x > hp["wa_lvl"] for x in wh]
-    arm_l = [i >= warm and ok_l["cloud"][i] and ok_l["rsi"][i] and ok_l["wave"][i] for i in range(n)]
-    arm_s = [i >= warm and ok_s["cloud"][i] and ok_s["rsi"][i] and ok_s["wave"][i] for i in range(n)]
+        wl_ = [x is not None and x < -hp["wa_lvl"] for x in wl]
+        ws_ = [x is not None and x > hp["wa_lvl"] for x in wh]
+    buy = [i >= warm and in_l[i] and rl[i] and wl_[i] for i in range(n)]
+    sell = [i >= warm and in_s[i] and rs[i] and ws_[i] for i in range(n)]
     last = n - 1
-    info = {"long": {k: ok_l[k][last] for k in ok_l}, "short": {k: ok_s[k][last] for k in ok_s}} if n else {}
-    return arm_l, arm_s, info, bands
+    info = {"long": {"cloud": in_l[last], "rsi": rl[last], "wave": wl_[last]}, "short": {"cloud": in_s[last], "rsi": rs[last], "wave": ws_[last]}} if n else {}
+    return buy, sell, info, bands
+
+
+def hk_band_sl(direction, entry, b, hp):
+    """SL ausserhalb des AEUSSEREN Bandes (Dev 3): Long unter dem unteren, Short ueber dem oberen Dev-3-Band (+ Puffer in %); None, wenn das hinter dem Einstieg liegt."""
+    if not b:
+        return None
+    w = hp["sl_buf"] / 100.0
+    if direction == "long":
+        px = b["lo3"] * (1 - w) if b.get("lo3") is not None else None
+        return px if (px is not None and px < entry) else None
+    px = b["up3"] * (1 + w) if b.get("up3") is not None else None
+    return px if (px is not None and px > entry) else None
 
 
 def hk_filter_sig(sig, arm_l, arm_s, instant):
@@ -313,7 +323,8 @@ def hk_bands_at(bands, i, hp):
     k = hp["tp_band"]
     mid = bands["mid"][i]
     w = hp["mid_pct"] / 100.0       # Band um die Mittellinie (+/- Prozent): Long-TP1 am unteren, Short-TP1 am oberen Rand
-    return {"mid": mid, "mid_lo": mid * (1 - w), "mid_hi": mid * (1 + w), "up": bands["up%d" % k][i], "lo": bands["lo%d" % k][i]}
+    return {"mid": mid, "mid_lo": mid * (1 - w), "mid_hi": mid * (1 + w), "up": bands["up%d" % k][i], "lo": bands["lo%d" % k][i],
+            "up2": bands["up2"][i], "lo2": bands["lo2"][i], "up3": bands["up3"][i], "lo3": bands["lo3"][i]}
 
 
 def hk_ladder(direction, entry, b, hp):
@@ -350,7 +361,7 @@ def hk_half_trigger(direction, entry, b):
 async def hk_chart_payload(symbol, cfg, tf):
     """Chart: Kerzen (mit Volumen geholt), VWAP-Mittellinie, Band um die Mittellinie, Dev-2-/Dev-3-Baender und die SCHARFEN Signale (L/S wie im Pine).
     Die Linien kommen als gb_lines (das Dashboard macht daraus Overlays)."""
-    from greenblock import _ea_params, _res_seconds, ea_signals
+    from greenblock import _ea_params, _res_seconds
     p = _ea_params(cfg)
     hp = hk_params(cfg)
     res_s = _res_seconds(tf)
@@ -360,15 +371,14 @@ async def hk_chart_payload(symbol, cfg, tf):
     ts, o, h, l, c, v = d
     m = len(c) - 1                                   # die letzte ist die laufende Kerze
     oc, hc, lc, cc, vc = o[:m], h[:m], l[:m], c[:m], v[:m]
-    arm_l, arm_s, _info, bands = hk_arming(oc, hc, lc, cc, vc, cfg)
-    buy, sell, _xl, _xs, ang, _ema = ea_signals(hc, lc, cc, p, oc)
+    buy, sell, _info, bands = hk_signals(oc, hc, lc, cc, vc, cfg)
     markers, last_sig = [], None
     for i in range(m):
-        dr = "long" if (buy[i] and arm_l[i]) else "short" if (sell[i] and arm_s[i]) else None
-        if dr is None or (buy[i] and sell[i]) or (p["alternate"] and dr == last_sig):
+        dr = "long" if buy[i] else "short" if sell[i] else None
+        if dr is None or (p["alternate"] and dr == last_sig):
             continue
         last_sig = dr
-        markers.append({"time": ts[i] // 1000, "kind": dr, "price": c[i], "text": f"{'L' if dr == 'long' else 'S'} {round(ang[i])}°"})
+        markers.append({"time": ts[i] // 1000, "kind": dr, "price": c[i], "text": "L" if dr == "long" else "S"})
     w = hp["mid_pct"] / 100.0
 
     def line(key, label, vals):
@@ -384,3 +394,145 @@ async def hk_chart_payload(symbol, cfg, tf):
     candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, len(c))]
     return {"candles": candles, "wt1": [], "wt2": [], "markers": [mk for mk in markers if mk["time"] >= candles[0]["time"]], "levels": [], "boxes": [],
             "gb_lines": lines, "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": len(c)}
+
+
+# ============================================================================
+# LIVE + BACKTEST (eigene Schleife; Positionsverwaltung - SL/TP/Break-Even/Wechsel - kommt aus der gemeinsamen Engine in greenblock.py)
+# ============================================================================
+_HK_CACHE = {}
+
+
+def _hk_cfg_key(cfg):
+    return tuple(sorted((k_, str(v_)) for k_, v_ in cfg.items() if k_.startswith("hk_")))
+
+
+async def hk_step(symbol):
+    """Live (ca. jede Sekunde): SL/TP gegen den Live-Preis, neue geschlossene Kerzen auswerten. Signal = Kerze schliesst in der Wolke (+ OBV-RSI / Wellenanker)."""
+    import asyncio
+    import greenblock as G
+    b = G.BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    now = time.time()
+    if not cfg["bot_active"] or not st.get("session_started"):
+        if now - st.get("hk_hb", 0.0) > 300:
+            st["hk_hb"] = now
+            why = "Bot nicht gestartet (bot_active aus)" if not cfg["bot_active"] else "nach Neustart/Deploy noch nicht per Start-Knopf gestartet (session_started fehlt)"
+            G.debug_log(f"⏸️ [{symbol}] Hoss Kombi pausiert: {why} - Stop und dann Start druecken")
+        st["hk_last_ts"] = None
+        _HK_CACHE.pop(symbol, None)
+        return
+    p = G._ea_params(cfg)
+    hp = hk_params(cfg)
+    resolution = cfg.get("hk_resolution", "5m")
+    if not G._ea_res_ok(resolution) or resolution in G.SUB_MINUTE_RESOLUTIONS:
+        resolution = "1m" if resolution in G.SUB_MINUTE_RESOLUTIONS else "5m"
+    res_s = G._res_seconds(resolution)
+    price = st.get("last_price")
+    if st["position"] is not None:
+        await G._ea_sl_tp(symbol, price)
+    last = st.get("hk_last_ts")
+    cache = _HK_CACHE.get(symbol)
+    if cache is None or last is None or ((res_s <= 60 or (now % res_s) < 8) and now - st.get("hk_fetch_t", 0.0) >= 4):
+        need = hk_warm(hp) + 40
+        data = await hk_fetch_vol(symbol, resolution, need, res_s, cfg.get("binance_market_type", "spot"))
+        st["hk_fetch_t"] = now
+        if data and len(data[4]) > hk_warm(hp) + 3:
+            ts, o, h, l, c = (x[:-1] for x in data[:5])
+            v = list(data[5][:-1])
+            age = (now * 1000 - ts[-1]) / 1000
+            plausible = price is None or not c[-1] or abs(c[-1] - price) / price * 100 <= 2.0
+            if age <= 300 + res_s and plausible:
+                key = (ts[-1], _hk_cfg_key(cfg))
+                if cache is None or cache.get("key") != key:
+                    buy, sell, info, bands = await asyncio.to_thread(hk_signals, o, h, l, c, v, cfg)
+                    st["hk_info"] = info
+                    cache = {"key": key, "ts": ts, "c": c, "buy": buy, "sell": sell, "bands": bands}
+                    _HK_CACHE[symbol] = cache
+    if cache is None:
+        return
+    ts, c = cache["ts"], cache["c"]
+    if last is not None and ts[-1] <= last:
+        if now - st.get("hk_hb", 0.0) > 300:
+            st["hk_hb"] = now
+            G.debug_log(f"🟢 [{symbol}] Hoss Kombi läuft ({resolution}): Position={st['position'] or 'flach'}, Preis={price}")
+        return
+    first = last is None
+    new_idx = [len(ts) - 1] if first else [i for i in range(len(ts)) if ts[i] > last]
+    st["hk_last_ts"] = ts[-1]
+    if first:
+        st["hk_hb"] = now
+        inf = st.get("hk_info") or {}
+        if inf:
+            G.debug_log(f"🧩 [{symbol}] Hoss Kombi jetzt - LONG: Wolke {'✔' if inf['long']['cloud'] else '✖'} OBV-RSI {'✔' if inf['long']['rsi'] else '✖'} Welle {'✔' if inf['long']['wave'] else '✖'} | "
+                        f"SHORT: Wolke {'✔' if inf['short']['cloud'] else '✖'} OBV-RSI {'✔' if inf['short']['rsi'] else '✖'} Welle {'✔' if inf['short']['wave'] else '✖'}")
+        G.debug_log(f"🟢 [{symbol}] Hoss Kombi gestartet ({resolution}): wartet auf eine Kerze, die in der Wolke schließt (Long unten / Short oben)")
+        return
+    for i in new_idx:
+        tri = "long" if cache["buy"][i] else "short" if cache["sell"][i] else None
+        if tri is None:
+            continue
+        if p["alternate"] and st.get("ea_sig_dir") == tri:
+            continue        # Nur Wechsel: gleiche Richtung wie das letzte Signal wird ignoriert
+        st["hk_bands"] = hk_bands_at(cache["bands"], i, hp)
+        px = price if (i == len(ts) - 1 and price is not None) else c[i]
+        G.debug_log(f"🧩 [{symbol}] Hoss Kombi: Kerze schloss in der Wolke -> {tri.upper()}-Signal @ {px}")
+        await G._ea_signal(symbol, tri, False, False, px, None, "Kerzenschluss")
+
+
+async def run_hk_backtest(symbol, cfg, days, exclude_top_n=1):
+    """Backtest: Signal = Schluss in der Wolke (+ OBV-RSI / Wellenanker), Einstieg zum Schlusskurs; SL/TP/Break-Even aus der gemeinsamen Engine."""
+    import asyncio
+    import greenblock as G
+    max_candles = G.BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    resolution = cfg.get("hk_resolution", "5m")
+    if not G._ea_res_ok(resolution) or resolution in G.SUB_MINUTE_RESOLUTIONS:
+        resolution = "1m" if resolution in G.SUB_MINUTE_RESOLUTIONS else "5m"
+    p = G._ea_params(cfg)
+    hp = hk_params(cfg)
+    res_s = G._res_seconds(resolution)
+    want = int(min(max_candles, max(1, days * 86400 // res_s)))
+    vd = await hk_fetch_vol(symbol, resolution, want, res_s, cfg.get("binance_market_type", "spot"))
+    if not vd:
+        return {"error": "Keine Kerzen mit Volumen erhalten (Hoss Kombi braucht Volumen, Quelle: Binance)."}
+    short_txt = f"ACHTUNG: nur {len(vd[4]) - 1} von {want} gewünschten Kerzen erhalten. " if len(vd[4]) - 1 < want * 0.95 else ""
+    candles = tuple(x[:-1] for x in vd)         # die (laufende) letzte Kerze weglassen
+    ts, o, h, l, c, v = candles
+    if len(c) < hk_warm(hp) + 50:
+        return {"error": "Zu wenig historische Kerzen für die Wolke/OBV-RSI/Wellenanker erhalten."}
+    n = len(c)
+    box = {}
+
+    def _sig():
+        buy, sell, info, bands = hk_signals(o, h, l, c, v, cfg)
+        box["bands"] = bands
+        return (buy, sell, None, [False] * n, [False] * n, None, None)
+    sig = await asyncio.to_thread(_sig)
+    bands = box["bands"]
+
+    def lv_fn(direction, price, i):
+        return hk_ladder(direction, price, hk_bands_at(bands, i, hp), hp)
+
+    def half_fn(direction, price, i):
+        return hk_half_trigger(direction, price, hk_bands_at(bands, i, hp)) if hp["be_half"] else None
+
+    def sl_fn(direction, price, i):
+        return hk_band_sl(direction, price, hk_bands_at(bands, i, hp), hp) if hp["sl_mode"] == "band" else None
+    trades, counts = await asyncio.to_thread(G._ea_simulate, candles, cfg, p, sig, None, lv_fn, half_fn, sl_fn)
+    stats = G.summarize_backtest_trades(trades, exclude_top_n)
+    tp1_txt = (f"Band um die VWAP-Mittellinie ±{hp['mid_pct']:g} % (Long: unterer, Short: oberer Rand)" if hp["mid_pct"] > 0 else "VWAP-Mittellinie")
+    sl_txt = f"SL außerhalb des äußeren Bandes (Dev 3, Puffer {hp['sl_buf']:g} %)" if hp["sl_mode"] == "band" else f"SL ${p['sl_usd']:g}"
+    n_sig = (sum(1 for x in sig[0] if x), sum(1 for x in sig[1] if x))
+    return {
+        "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
+        "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1),
+        "candles_processed": n, "candle_cap": max_candles, "cache_used": False,
+        "note": f"{short_txt}HOSS KOMBI: Signal = Kerze schließt in der VWAP-Wolke (Dev 2 bis Dev 3{', auch jenseits' if hp['beyond3'] else ''}), "
+                f"OBV-RSI {'an' if hp['rsi_on'] else 'aus'}, Wellenanker {'an' if hp['wave_on'] else 'aus'}, nur Wechsel {'ja' if p['alternate'] else 'nein'}. "
+                f"{n_sig[0]} Long-/{n_sig[1]} Short-Signalkerzen. {sl_txt}, TP1 = {tp1_txt} ({hp['tp1_pct']:g} %), danach SL auf Einstieg, TP2 = gegenüberliegendes Band (Dev {hp['tp_band']})"
+                f"{', Break-Even auf halbem Weg zum TP1' if hp['be_half'] else ''}. SL/TP intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst).",
+        "signals_buy": counts["long"], "signals_sell": counts["short"],
+        "stats": stats,
+        "stats_long": G.summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
+        "stats_short": G.summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
+        "trades": trades,
+    }

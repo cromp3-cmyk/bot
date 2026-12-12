@@ -540,8 +540,13 @@ async def gb_poll_loop(symbol):
     while True:
         try:
             cfg = b["config"]
-            if cfg["entry_mode"] in ("ema_angle", "hoss_kombi"):      # eigene Strategien "EMA Winkel" / "Hoss Kombi" (gleiche Engine)
+            if cfg["entry_mode"] == "ema_angle":      # eigene Strategie "EMA Winkel"
                 await ea_step(symbol)
+                await asyncio.sleep(1.0)
+                continue
+            if cfg["entry_mode"] == "hoss_kombi":     # eigene Strategie "Hoss Kombi" (hosskombi.py; Positionsverwaltung aus der EMA-Winkel-Engine)
+                from hosskombi import hk_step
+                await hk_step(symbol)
                 await asyncio.sleep(1.0)
                 continue
             if cfg["entry_mode"] == "green_grid":     # eigene Strategie "Green Block Grid" (live: Kurs-Beruehrung der Zonen)
@@ -1354,7 +1359,7 @@ def _ea_cfg(cfg):
     c.update({
         "ea_resolution": cfg.get("hk_resolution", "5m"), "ea_ema_len": cfg.get("hk_ema_len", 9), "ea_lookback": cfg.get("hk_lookback", 3),
         "ea_factor": cfg.get("hk_factor", 10), "ea_entry_deg": cfg.get("hk_entry_deg", 75), "ea_alternate": cfg.get("hk_alternate", "true"),
-        "ea_sl_usd": cfg.get("hk_sl_usd", 0), "ea_atr_len": 14, "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false",
+        "ea_sl_usd": cfg.get("hk_sl_usd", 0) if str(cfg.get("hk_sl_mode", "usd")) != "band" else 0, "ea_atr_len": 14, "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false",
         "ea_always_in": "off", "ea_exit_mode": "flip", "ea_direction": "both", "ea_exit_deg": 0, "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0,
         "ea_be_deg": 0, "ea_be_half": cfg.get("hk_be_half", "false"), "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "true", "ea_tp_usd": 0, "ea_tp_mode": "single",
     })
@@ -1630,7 +1635,12 @@ def _ea_set_levels(st, cfg, target, price):
     st["ea_sl_price"], st["ea_tp_price"] = _gb_levels(target, entry, size, p)
     lad = _gb_ladder(target, entry, size, p)
     if p["hk"]:
-        from hosskombi import hk_ladder, hk_params
+        from hosskombi import hk_ladder, hk_params, hk_band_sl
+        if hk_params(cfg)["sl_mode"] == "band":
+            sl_b = hk_band_sl(target, entry, st.get("hk_bands"), hk_params(cfg))
+            if sl_b is not None:
+                st["ea_sl_price"] = sl_b
+                debug_log(f"🛡️ Hoss Kombi SL außerhalb des äußeren Bandes (Dev 3): {round(sl_b, 6)}")
         lad = hk_ladder(target, entry, st.get("hk_bands"), hk_params(cfg))
         if p["be_half"]:
             from hosskombi import hk_half_trigger
@@ -1666,11 +1676,12 @@ async def _ea_sl_tp(symbol, price):
     if pos is None or price is None:
         return
     p = _ea_params(cfg)
+    nm = 'Hoss Kombi' if p['hk'] else 'EMA Winkel'
     sl, tp = st.get("ea_sl_price"), st.get("ea_tp_price")
     if sl is not None and ((pos == "long" and price <= sl) or (pos == "short" and price >= sl)):
         prot = st.get("ea_be")
         reason = "SL-TP1" if prot == "tp1" else "BREAKEVEN" if prot else "SL"
-        debug_log(f"🚪 [{symbol}] EMA Winkel {reason}: {pos.upper()} @ {price} (Ziel war {round(sl, 6)})")
+        debug_log(f"🚪 [{symbol}] {nm} {reason}: {pos.upper()} @ {price} (Ziel war {round(sl, 6)})")
         await execute_exit(symbol, price, f"EA-{reason}")
         if st["position"] is None:
             _ea_clear_levels(st)
@@ -1690,7 +1701,7 @@ async def _ea_sl_tp(symbol, price):
         be_px = _gb_be_px(pos, entry_, size_, p)
         if pnl_ >= p["be_usd"] and _better(pos, st.get("ea_sl_price"), be_px):
             st["ea_sl_price"], st["ea_be"] = be_px, "be"
-            debug_log(f"📡 [{symbol}] EMA Winkel: {round(pnl_, 2)} $ Gewinn erreicht (Ziel {p['be_usd']:g} $) - SL auf Break-Even {round(be_px, 6)}")
+            debug_log(f"📡 [{symbol}] {nm}: {round(pnl_, 2)} $ Gewinn erreicht (Ziel {p['be_usd']:g} $) - SL auf Break-Even {round(be_px, 6)}")
     tps = st.get("ea_tps") or []
     if tps:
         pcts = st.get("ea_tp_pcts") or []
@@ -1698,7 +1709,7 @@ async def _ea_sl_tp(symbol, price):
         while done < len(tps) and ((pos == "long" and price >= tps[done]) or (pos == "short" and price <= tps[done])):
             pct = pcts[done] if done < len(pcts) else 100.0
             if done == len(tps) - 1 or pct >= 99.5:
-                debug_log(f"🎯 [{symbol}] EMA Winkel TP{done + 1} (Rest): {pos.upper()} @ {price}")
+                debug_log(f"🎯 [{symbol}] {nm} TP{done + 1} (Rest): {pos.upper()} @ {price}")
                 await execute_exit(symbol, price, f"EA-TP{done + 1}")
                 if st["position"] is None:
                     _ea_clear_levels(st)
@@ -1708,17 +1719,17 @@ async def _ea_sl_tp(symbol, price):
                 return
             done += 1
             st["ea_tp_done"] = done
-            debug_log(f"📡 [{symbol}] EMA Winkel TP{done} erreicht - {pct:g}% geschlossen")
+            debug_log(f"📡 [{symbol}] {nm} TP{done} erreicht - {pct:g}% geschlossen")
             be_px = _gb_be_px(pos, st["avg_entry_price"], st.get("total_coin_size") or 0, p) if st.get("avg_entry_price") else None
             if done == 1 and p["be"] and be_px is not None and _better(pos, st.get("ea_sl_price"), be_px):
                 st["ea_sl_price"], st["ea_be"] = be_px, "be"
-                debug_log(f"📡 [{symbol}] EMA Winkel TP1 erreicht - SL auf Break-Even")
+                debug_log(f"📡 [{symbol}] {nm} TP1 erreicht - SL auf Break-Even")
             elif done == 2 and p["sl_to_tp1"] and _better(pos, st.get("ea_sl_price"), tps[0]):
                 st["ea_sl_price"], st["ea_be"] = tps[0], "tp1"
-                debug_log(f"📡 [{symbol}] EMA Winkel TP2 erreicht - SL auf TP1")
+                debug_log(f"📡 [{symbol}] {nm} TP2 erreicht - SL auf TP1")
         return
     if tp is not None and ((pos == "long" and price >= tp) or (pos == "short" and price <= tp)):
-        debug_log(f"🎯 [{symbol}] EMA Winkel TP: {pos.upper()} @ {price} (Ziel war {round(tp, 6)})")
+        debug_log(f"🎯 [{symbol}] {nm} TP: {pos.upper()} @ {price} (Ziel war {round(tp, 6)})")
         await execute_exit(symbol, price, "EA-TP")
         if st["position"] is None:
             _ea_clear_levels(st)
@@ -1732,11 +1743,12 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
     if not cfg["bot_active"] or price is None:
         return
     p = _ea_params(cfg)
+    nm = 'Hoss Kombi' if p['hk'] else 'EMA Winkel'
     pos = st["position"]
     lbl = f"{round(ang_val, 1)}°" if ang_val is not None else "?"
     if tri is not None:                 # wie im Pine-Script: "Immer nur Wechsel" - ein gleiches Signal wie das letzte wird ignoriert
         if p["alternate"] and st.get("ea_sig_dir") == tri:
-            debug_log(f"⏭️ [{symbol}] EMA Winkel: {tri.upper()}-Signal ({lbl}) ignoriert - das letzte Signal war schon {tri.upper()} (nur Wechsel)")
+            debug_log(f"⏭️ [{symbol}] {nm}: {tri.upper()}-Signal ({lbl}) ignoriert - das letzte Signal war schon {tri.upper()} (nur Wechsel)")
             tri = None
         else:
             st["ea_sig_dir"] = tri
@@ -1747,7 +1759,7 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
         if pos is None:
             if not _ea_allowed(tri, p):
                 return
-            debug_log(f"📡 [{symbol}] EMA Winkel Einstieg ({how}): {sig}-Signal ({lbl}){' (invertiert)' if p['invert'] else ''} -> {tri.upper()} @ {price}")
+            debug_log(f"📡 [{symbol}] {nm} Einstieg ({how}): {sig}-Signal ({lbl}){' (invertiert)' if p['invert'] else ''} -> {tri.upper()} @ {price}")
             await execute_entry(symbol, tri, price, is_add_on=False)
             if st["position"] is not None:
                 _ea_clear_levels(st)
@@ -1756,19 +1768,19 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
         if tri == pos or p["exit_mode"] != "flip":
             return
         if _ea_allowed(tri, p):
-            debug_log(f"🔄 [{symbol}] EMA Winkel Wechsel ({how}): {pos.upper()} -> {tri.upper()} ({lbl}) @ {price}")
+            debug_log(f"🔄 [{symbol}] {nm} Wechsel ({how}): {pos.upper()} -> {tri.upper()} ({lbl}) @ {price}")
             if await execute_reverse(symbol, price, "EA-FLIP", size_multiplier=1.0):
                 _ea_clear_levels(st)
                 _ea_set_levels(st, cfg, tri, price)
         else:
-            debug_log(f"🚪 [{symbol}] EMA Winkel Gegensignal (Richtung gesperrt): {pos.upper()} schließen @ {price}")
+            debug_log(f"🚪 [{symbol}] {nm} Gegensignal (Richtung gesperrt): {pos.upper()} schließen @ {price}")
             await execute_exit(symbol, price, "EA-EXIT-DIR")
             if st["position"] is None:
                 _ea_clear_levels(st)
         return
     if pos is not None and p["exit_mode"] == "angle":
         if _ea_angle_exit(pos, xl_i, xs_i, p["invert"]):
-            debug_log(f"🚪 [{symbol}] EMA Winkel Ausstieg: Winkel {lbl} kreuzt {p['exit_deg']:g}° -> {pos.upper()} schließen @ {price}")
+            debug_log(f"🚪 [{symbol}] {nm} Ausstieg: Winkel {lbl} kreuzt {p['exit_deg']:g}° -> {pos.upper()} schließen @ {price}")
             await execute_exit(symbol, price, "EA-ANGLE")
             if st["position"] is None:
                 _ea_clear_levels(st)
@@ -1953,7 +1965,7 @@ async def ea_step(symbol):
         await _ea_signal(symbol, tri_c, xl_i, xs_i, px, ang[i])
 
 
-def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=None):
+def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=None, sl_fn=None):
     """Backtest-Gegenstueck zu _ea_signal/_ea_sl_tp: Einstieg/Wechsel zum Schlusskurs (bzw. Sofort-Kreuzungskurs), SL/TP ab der naechsten
     Kerze ueber Hoch/Tief (SL gewinnt bei Gleichzeitigkeit)."""
     ts, o, h, l, c = candles[0], candles[1], candles[2], candles[3], candles[4]
@@ -1974,6 +1986,10 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
     def open_pos(direction, price, i):
         size = (margin * leverage) / price
         sl, tp = _gb_levels(direction, price, size, p)
+        if sl_fn:
+            sl_b = sl_fn(direction, price, i)
+            if sl_b is not None:
+                sl = sl_b
         counts[direction] += 1
         return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp,
                 "tps": (lv_fn(direction, price, i) if lv_fn else _gb_ladder(direction, price, size, p)), "done": 0, "prot": False,
