@@ -41,7 +41,7 @@ def hk_params(cfg):
         "wa_mode": wm if wm in WAVE_MODES else "any",
         "n1": max(1, int(_f(cfg, "hk_n1", 10))), "n2": max(1, int(_f(cfg, "hk_n2", 21))), "sig": max(1, int(_f(cfg, "hk_sig", 4))),
         "wscale": max(0.5, min(3.0, _f(cfg, "hk_wscale", 1.35))), "wsrc": ws if ws in SRC_CHOICES else "close",
-        "tp1_pct": max(1.0, min(100.0, _f(cfg, "hk_tp1_pct", 50))), "tp_band": 3 if str(cfg.get("hk_tp_band", "2")) == "3" else 2,
+        "tp1_pct": max(1.0, min(100.0, _f(cfg, "hk_tp1_pct", 50))), "be_half": _b(cfg, "hk_be_half", "false"), "tp_band": 3 if str(cfg.get("hk_tp_band", "2")) == "3" else 2,
     }
 
 
@@ -332,3 +332,13 @@ def hk_ladder(direction, entry, b, hp):
     if out:
         out[-1][1] = 100.0
     return [(a, p_) for a, p_ in out]
+
+
+def hk_half_trigger(direction, entry, b):
+    """Kurs auf halbem Weg vom Einstieg zur VWAP-Mittellinie (nur, wenn die Mittellinie noch vor dem Kurs liegt), sonst None."""
+    if not b or b.get("mid") is None:
+        return None
+    mid = b["mid"]
+    if (direction == "long" and mid <= entry) or (direction == "short" and mid >= entry):
+        return None
+    return entry + (mid - entry) / 2.0

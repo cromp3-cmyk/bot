@@ -1356,7 +1356,7 @@ def _ea_cfg(cfg):
         "ea_factor": cfg.get("hk_factor", 10), "ea_entry_deg": cfg.get("hk_entry_deg", 75), "ea_alternate": cfg.get("hk_alternate", "true"),
         "ea_sl_usd": cfg.get("hk_sl_usd", 0), "ea_atr_len": 14, "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false",
         "ea_always_in": "off", "ea_exit_mode": "flip", "ea_direction": "both", "ea_exit_deg": 0, "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0,
-        "ea_be_deg": 0, "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "true", "ea_tp_usd": 0, "ea_tp_mode": "single",
+        "ea_be_deg": 0, "ea_be_half": cfg.get("hk_be_half", "false"), "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "true", "ea_tp_usd": 0, "ea_tp_mode": "single",
     })
     return c
 
@@ -1387,7 +1387,7 @@ def _ea_params(cfg):
         "tp_mode": "single" if hk else (tm if tm in ("single", "partial") else "single"),
         "tp1_usd": max(0.0, _fl(cfg, "ea_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "ea_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "ea_tp3_usd", 15.0)),
         "tp1_pct": max(1.0, min(100.0, _fl(cfg, "ea_tp1_pct", 33))), "tp2_pct": max(1.0, min(100.0, _fl(cfg, "ea_tp2_pct", 33))),
-        "be_deg": max(0.0, min(89.0, _fl(cfg, "ea_be_deg", 0.0))), "be_usd": max(0.0, _fl(cfg, "ea_be_trigger_usd", 0.0)), "be_plus": max(0.0, _fl(cfg, "ea_be_plus_usd", 0.0)),
+        "be_deg": max(0.0, min(89.0, _fl(cfg, "ea_be_deg", 0.0))), "be_half": str(cfg.get("ea_be_half", "false")).lower() in ("1", "true", "yes", "on"), "be_usd": max(0.0, _fl(cfg, "ea_be_trigger_usd", 0.0)), "be_plus": max(0.0, _fl(cfg, "ea_be_plus_usd", 0.0)),
         "be": str(cfg.get("ea_be_after_tp1", "true")).lower() in ("1", "true", "yes", "on"),
         "sl_to_tp1": str(cfg.get("ea_sl_to_tp1_on_tp2", "true")).lower() in ("1", "true", "yes", "on"),
         "sl_line": False, "sl_line_buf": 0.0, "fine": 0, "div": 10.0,        # damit _gb_levels/_gb_ladder wiederverwendet werden koennen
@@ -1613,6 +1613,7 @@ def _ea_clear_levels(st):
     st["ea_tp_done"] = 0
     st["ea_be"] = False
     st["ea_be_armed"] = False
+    st["ea_half_px"] = None
 
 
 def _ea_reset_state(st):
@@ -1631,6 +1632,11 @@ def _ea_set_levels(st, cfg, target, price):
     if p["hk"]:
         from hosskombi import hk_ladder, hk_params
         lad = hk_ladder(target, entry, st.get("hk_bands"), hk_params(cfg))
+        if p["be_half"]:
+            from hosskombi import hk_half_trigger
+            st["ea_half_px"] = hk_half_trigger(target, entry, st.get("hk_bands"))
+            if st["ea_half_px"] is not None:
+                debug_log(f"🎯 Hoss Kombi: Break-Even, sobald der Kurs {round(st['ea_half_px'], 6)} erreicht (halber Weg zur Mittellinie)")
         if lad:
             debug_log("🎯 Hoss Kombi TP-Leiter: " + ", ".join(f"TP{k + 1} {round(px, 6)} ({pc:g}%)" for k, (px, pc) in enumerate(lad)) + " - SL auf Einstieg nach TP1" if len(lad) > 1 else "🎯 Hoss Kombi: nur ein TP-Ziel vor dem Kurs: " + str(round(lad[0][0], 6)))
     st["ea_tps"], st["ea_tp_pcts"], st["ea_tp_done"], st["ea_be"] = [x[0] for x in lad], [x[1] for x in lad], 0, False
@@ -1670,6 +1676,14 @@ async def _ea_sl_tp(symbol, price):
             _ea_clear_levels(st)
             await _ea_reenter(symbol, pos, price, "sl")
         return
+    half_ = st.get("ea_half_px")
+    if half_ is not None and not st.get("ea_be") and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0 and \
+            ((pos == "long" and price >= half_) or (pos == "short" and price <= half_)):
+        be_px = _gb_be_px(pos, st["avg_entry_price"], st["total_coin_size"], p)
+        st["ea_half_px"] = None
+        if _better(pos, st.get("ea_sl_price"), be_px):
+            st["ea_sl_price"], st["ea_be"] = be_px, "be"
+            debug_log(f"📡 [{symbol}] Hoss Kombi: halber Weg zur Mittellinie erreicht ({half_:.6g}) - SL auf Break-Even {round(be_px, 6)}")
     if p["be_usd"] > 0 and not st.get("ea_be") and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
         entry_, size_ = st["avg_entry_price"], st["total_coin_size"]
         pnl_ = ((price - entry_) if pos == "long" else (entry_ - price)) * size_
@@ -1939,7 +1953,7 @@ async def ea_step(symbol):
         await _ea_signal(symbol, tri_c, xl_i, xs_i, px, ang[i])
 
 
-def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None):
+def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=None):
     """Backtest-Gegenstueck zu _ea_signal/_ea_sl_tp: Einstieg/Wechsel zum Schlusskurs (bzw. Sofort-Kreuzungskurs), SL/TP ab der naechsten
     Kerze ueber Hoch/Tief (SL gewinnt bei Gleichzeitigkeit)."""
     ts, o, h, l, c = candles[0], candles[1], candles[2], candles[3], candles[4]
@@ -1962,7 +1976,8 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None):
         sl, tp = _gb_levels(direction, price, size, p)
         counts[direction] += 1
         return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp,
-                "tps": (lv_fn(direction, price, i) if lv_fn else _gb_ladder(direction, price, size, p)), "done": 0, "prot": False}
+                "tps": (lv_fn(direction, price, i) if lv_fn else _gb_ladder(direction, price, size, p)), "done": 0, "prot": False,
+                "half": (half_fn(direction, price, i) if half_fn else None)}
 
     for i in range(max(start_i, 1), n):
         if position is not None and position["entry_i"] < i:
@@ -2006,6 +2021,13 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None):
                 move = p["be_usd"] / position["size"]
                 if (d == "long" and h[i] - position["entry"] >= move) or (d == "short" and position["entry"] - l[i] >= move):
                     position["sl"], position["prot"] = _gb_be_px(d, position["entry"], position["size"], p), "be"
+            if position is not None and position["entry_i"] < i and position.get("half") is not None and not position["prot"]:
+                hf = position["half"]       # halber Weg zur Mittellinie beruehrt -> SL auf Break-Even (ab der naechsten Kerze)
+                if (d == "long" and h[i] >= hf) or (d == "short" and l[i] <= hf):
+                    position["half"] = None
+                    nb_ = _gb_be_px(d, position["entry"], position["size"], p)
+                    if _better(d, position["sl"], nb_):
+                        position["sl"], position["prot"] = nb_, "be"
             if position is not None and position["entry_i"] < i and be_l is not None:
                 if (be_l[i] if (d == "long") != p["invert"] else be_s[i]):      # Winkel faellt unter die BE-Schwelle -> vormerken
                     position["be_armed"] = True
@@ -2081,6 +2103,7 @@ async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
     sig_ = None
     bands_box = []
     lv_fn = None
+    half_fn = None
     if hk:
         o_, h_, l_, c_, v_ = candles[1], candles[2], candles[3], candles[4], candles[5]
         if len(c_) < hk_warm(hk_params(cfg)) + 50:
@@ -2104,13 +2127,19 @@ async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
         def lv_fn(direction, price, i):
             from hosskombi import hk_bands_at, hk_ladder
             return hk_ladder(direction, price, hk_bands_at(bands_box[0], i - _sh, _hp), _hp)
+
+        def half_fn(direction, price, i):
+            if not _hp["be_half"]:
+                return None
+            from hosskombi import hk_bands_at, hk_half_trigger
+            return hk_half_trigger(direction, price, hk_bands_at(bands_box[0], i - _sh, _hp))
         hk_txt = (hk_txt_short + f"HOSS KOMBI: nur scharfe Signale (Wolke {'an' if hk_params(cfg)['cloud_on'] else 'aus'}, OBV-RSI {'an' if hk_params(cfg)['rsi_on'] else 'aus'}, "
                   f"Wellenanker {'an' if hk_params(cfg)['wave_on'] else 'aus'}): von {n_raw[0]} Long-/{n_raw[1]} Short-Kreuzungen waren {n_arm[0]}/{n_arm[1]} scharf. ")
-    trades, counts = await asyncio.to_thread(_ea_simulate, candles, cfg, p, sig_, None, lv_fn)
+    trades, counts = await asyncio.to_thread(_ea_simulate, candles, cfg, p, sig_, None, lv_fn, half_fn)
     stats = summarize_backtest_trades(trades, exclude_top_n)
     tp_txt = f"TP1 ${p['tp1_usd']:g}/TP2 ${p['tp2_usd']:g}/TP3 ${p['tp3_usd']:g}" if p["tp_mode"] == "partial" else f"TP ${p['tp_usd']:g}"
     if hk:
-        tp_txt = f"TP1 = VWAP-Mittellinie ({hk_params(cfg)['tp1_pct']:g} %), danach SL auf Einstieg, TP2 = gegenüberliegendes Band (Dev {hk_params(cfg)['tp_band']})"
+        tp_txt = f"TP1 = VWAP-Mittellinie ({hk_params(cfg)['tp1_pct']:g} %), danach SL auf Einstieg, TP2 = gegenüberliegendes Band (Dev {hk_params(cfg)['tp_band']}){', Break-Even auf halbem Weg zur Mittellinie' if hk_params(cfg)['be_half'] else ''}"
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1),
