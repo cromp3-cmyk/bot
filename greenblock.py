@@ -1789,13 +1789,18 @@ async def ea_step(symbol):
         await _ea_sl_tp(symbol, price)
     last = st.get("ea_last_ts")
     cache = _EA_CACHE.get(symbol)
-    if cache is None or last is None or res_s <= 60 or (now % res_s) < 6:
+    if hk:      # Hoss Kombi holt Kerzen per HTTP: hoechstens alle 4 s (und nur kurz nach Kerzenschluss / beim Start)
+        do_fetch = cache is None or last is None or ((res_s <= 60 or (now % res_s) < 8) and now - st.get("hk_fetch_t", 0.0) >= 4)
+    else:
+        do_fetch = cache is None or last is None or res_s <= 60 or (now % res_s) < 6
+    if do_fetch:
         need = min(1000, max(300, _ea_warm(p) * 3))
         data = None
         if hk:
             from hosskombi import hk_fetch_vol, hk_warm, hk_params
-            need = min(1000, max(need, hk_warm(hk_params(cfg)) + 50))
-            data = await hk_fetch_vol(symbol, resolution, need, res_s)
+            need = hk_warm(hk_params(cfg)) + 40       # nur so viele Kerzen wie noetig (bei Zeitrahmen wie 110m werden sie aus 1m gebaut)
+            data = await hk_fetch_vol(symbol, resolution, need, res_s, cfg.get("binance_market_type", "spot"))
+            st["hk_fetch_t"] = now
         elif resolution in SUB_MINUTE_RESOLUTIONS:        # Sekunden-Kerzen baut der Bot selbst aus den Live-Preisen
             sec_len = SUB_MINUTE_RESOLUTIONS[resolution]
             local = get_seconds_candles(st, sec_len, need)
@@ -2051,15 +2056,20 @@ async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
     p = _ea_params(cfg)
     hk = cfg.get("entry_mode") == "hoss_kombi"
     hk_txt = ""
+    hk_txt_short = ""
     if hk:
         from hosskombi import hk_fetch_vol, hk_arming, hk_filter_sig, hk_warm, hk_params
         if resolution in SUB_MINUTE_RESOLUTIONS:
             resolution = "1m"
         res_s_ = _res_seconds(resolution)
         want = int(min(max_candles, max(1, days * 86400 // res_s_)))
-        vd = await hk_fetch_vol(symbol, resolution, want, res_s_)
+        vd = await hk_fetch_vol(symbol, resolution, want, res_s_, cfg.get("binance_market_type", "spot"))
         if not vd:
-            return {"error": "Keine Kerzen mit Volumen erhalten (Hoss Kombi braucht Volumen)."}
+            return {"error": "Keine Kerzen mit Volumen erhalten (Hoss Kombi braucht Volumen, Quelle: Binance)."}
+        if len(vd[4]) - 1 < want * 0.95:
+            hk_txt_short = f"ACHTUNG: nur {len(vd[4]) - 1} von {want} gewünschten Kerzen erhalten. "
+        else:
+            hk_txt_short = ""
         candles = tuple(x[:-1] for x in vd)         # die (laufende) letzte Kerze weglassen
     else:
         candles, err = await _fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
@@ -2094,7 +2104,7 @@ async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
         def lv_fn(direction, price, i):
             from hosskombi import hk_bands_at, hk_ladder
             return hk_ladder(direction, price, hk_bands_at(bands_box[0], i - _sh, _hp), _hp)
-        hk_txt = (f"HOSS KOMBI: nur scharfe Signale (Wolke {'an' if hk_params(cfg)['cloud_on'] else 'aus'}, OBV-RSI {'an' if hk_params(cfg)['rsi_on'] else 'aus'}, "
+        hk_txt = (hk_txt_short + f"HOSS KOMBI: nur scharfe Signale (Wolke {'an' if hk_params(cfg)['cloud_on'] else 'aus'}, OBV-RSI {'an' if hk_params(cfg)['rsi_on'] else 'aus'}, "
                   f"Wellenanker {'an' if hk_params(cfg)['wave_on'] else 'aus'}): von {n_raw[0]} Long-/{n_raw[1]} Short-Kreuzungen waren {n_arm[0]}/{n_arm[1]} scharf. ")
     trades, counts = await asyncio.to_thread(_ea_simulate, candles, cfg, p, sig_, None, lv_fn)
     stats = summarize_backtest_trades(trades, exclude_top_n)

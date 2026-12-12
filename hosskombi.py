@@ -210,16 +210,96 @@ def hk_filter_sig(sig, arm_l, arm_s, instant):
     return nb, ns, px, xl, xs, xlp, xsp
 
 
-async def hk_fetch_vol(symbol, resolution, count_back, res_seconds):
-    """Kerzen MIT Volumen (strategies.fetch_candles_binance_vol, wie im Chart-Overlay des Bots) -> (ts, o, h, l, c, vol); die letzte ist die
-    laufende Kerze (fehlt sie, wird sie kuenstlich angehaengt)."""
-    from strategies import fetch_candles_binance_vol
-    vd = await fetch_candles_binance_vol(symbol, resolution, count_back=count_back)
-    if not vd or len(vd) < 6 or not vd[0]:
+NATIVE_TF = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "8h": 28800, "12h": 43200, "1d": 86400}
+
+
+def _pair(symbol):
+    s = str(symbol).upper().replace(".P", "")
+    return s if s.endswith("USDT") else s + "USDT"
+
+
+async def hk_fetch_range(symbol, interval, start_ms, end_ms, market_type="spot"):
+    """Binance-Kerzen MIT Volumen fuer einen Zeitraum (mit Seitenweise-Abfrage, parallel) -> (ts, o, h, l, c, v) oder None bei Fehler."""
+    import aiohttp
+    import asyncio
+    step = NATIVE_TF[interval] * 1000
+    url = "https://fapi.binance.com/fapi/v1/klines" if str(market_type) == "futures" else "https://api.binance.com/api/v3/klines"
+    pair = _pair(symbol)
+    per = 1000
+    starts = list(range(int(start_ms), int(end_ms), per * step))
+    rows = {}
+
+    async def one(sess, s0):
+        params = {"symbol": pair, "interval": interval, "startTime": s0, "endTime": min(s0 + per * step - 1, int(end_ms)), "limit": per}
+        for attempt in range(2):
+            try:
+                async with sess.get(url, params=params, timeout=aiohttp.ClientTimeout(total=20)) as r:
+                    if r.status != 200:
+                        continue
+                    return await r.json()
+            except Exception:
+                await asyncio.sleep(0.4)
         return None
-    ts, o, h, l, c, v = (list(vd[k]) for k in (0, 1, 2, 3, 4, 5))
+
+    try:
+        async with aiohttp.ClientSession() as sess:
+            for b in range(0, len(starts), 6):
+                res = await asyncio.gather(*[one(sess, s0) for s0 in starts[b:b + 6]])
+                for data in res:
+                    if data is None:
+                        return None
+                    for k in data:
+                        rows[int(k[0])] = (float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]))
+    except Exception:
+        return None
+    if not rows:
+        return None
+    ts = sorted(rows)
+    return ts, [rows[t][0] for t in ts], [rows[t][1] for t in ts], [rows[t][2] for t in ts], [rows[t][3] for t in ts], [rows[t][4] for t in ts]
+
+
+def _agg_vol(d, res_seconds):
+    """1m-Kerzen (mit Volumen) -> Kerzen der Laenge res_seconds (an der Epoche ausgerichtet); die letzte darf unvollstaendig (= laufend) sein."""
+    ts, o, h, l, c, v = d
+    bucket = res_seconds * 1000
+    out_t, out_o, out_h, out_l, out_c, out_v = [], [], [], [], [], []
+    cur = None
+    for i in range(len(ts)):
+        b = ts[i] // bucket
+        if b != cur:
+            cur = b
+            out_t.append(b * bucket); out_o.append(o[i]); out_h.append(h[i]); out_l.append(l[i]); out_c.append(c[i]); out_v.append(v[i])
+        else:
+            out_h[-1] = max(out_h[-1], h[i]); out_l[-1] = min(out_l[-1], l[i]); out_c[-1] = c[i]; out_v[-1] += v[i]
+    return out_t, out_o, out_h, out_l, out_c, out_v
+
+
+async def hk_fetch_vol(symbol, resolution, count_back, res_seconds, market_type="spot"):
+    """Kerzen MIT Volumen -> (ts, o, h, l, c, vol); die letzte ist die laufende Kerze (fehlt sie, wird sie kuenstlich angehaengt).
+    Direkt von Binance (beliebig viele Kerzen); Zeitrahmen ausserhalb der Binance-Intervalle (z.B. 8m, 110m) werden aus 1m-Kerzen gebaut.
+    Faellt das aus, wird die Bot-Funktion strategies.fetch_candles_binance_vol (max. 1000 Kerzen) benutzt."""
+    now_ms = int(time.time() * 1000)
+    native = resolution in NATIVE_TF
+    base = resolution if native else "1m"
+    base_s = NATIVE_TF[base]
+    per_candle = max(1, res_seconds // base_s)
+    start = now_ms - (count_back + 2) * res_seconds * 1000
+    start = start // (res_seconds * 1000) * (res_seconds * 1000)
+    d = await hk_fetch_range(symbol, base, start, now_ms, market_type)
+    if d is None:
+        try:
+            from strategies import fetch_candles_binance_vol
+            vd = await fetch_candles_binance_vol(symbol, resolution if native else "1m", count_back=min(1000, count_back * per_candle))
+        except Exception:
+            vd = None
+        if not vd or len(vd) < 6 or not vd[0]:
+            return None
+        d = tuple(list(vd[k]) for k in range(6))
+    if not native:
+        d = _agg_vol(d, res_seconds)
+    ts, o, h, l, c, v = (list(x)[-(count_back + 1):] for x in d)
     step = res_seconds * 1000
-    if ts[-1] + step <= time.time() * 1000:
+    if ts[-1] + step <= now_ms:
         px = c[-1]
         ts.append(ts[-1] + step)
         o.append(px); h.append(px); l.append(px); c.append(px); v.append(0.0)
