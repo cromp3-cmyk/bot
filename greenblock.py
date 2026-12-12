@@ -1345,7 +1345,24 @@ def _ea_res_ok(res):
     return isinstance(res, str) and (res in SUB_MINUTE_RESOLUTIONS or re.fullmatch(r"\d{1,4}[mh]", res) is not None)
 
 
+def _ea_cfg(cfg):
+    """Hoss Kombi hat eigene Einstellungen (hk_*) und nur das, was im Pine-Script steht: Signal bei Kerzenschluss, kein Umdrehen, kein Heikin Ashi,
+    kein Immer-im-Trade, kein Winkel-Ausstieg, kein eigenes Break-Even. Fuer die gemeinsame Engine wird das hier auf ea_* abgebildet."""
+    if cfg.get("entry_mode") != "hoss_kombi":
+        return cfg
+    c = dict(cfg)
+    c.update({
+        "ea_resolution": cfg.get("hk_resolution", "5m"), "ea_ema_len": cfg.get("hk_ema_len", 9), "ea_lookback": cfg.get("hk_lookback", 3),
+        "ea_factor": cfg.get("hk_factor", 10), "ea_entry_deg": cfg.get("hk_entry_deg", 75), "ea_alternate": cfg.get("hk_alternate", "true"),
+        "ea_sl_usd": cfg.get("hk_sl_usd", 0), "ea_atr_len": 14, "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false",
+        "ea_always_in": "off", "ea_exit_mode": "flip", "ea_direction": "both", "ea_exit_deg": 0, "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0,
+        "ea_be_deg": 0, "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "true", "ea_tp_usd": 0, "ea_tp_mode": "single",
+    })
+    return c
+
+
 def _ea_params(cfg):
+    cfg = _ea_cfg(cfg)
     ex = cfg.get("ea_exit_mode", "flip")
     d = cfg.get("ea_direction", "both")
     tm = cfg.get("ea_tp_mode", "single")
@@ -1760,7 +1777,7 @@ async def ea_step(symbol):
         _EA_CACHE.pop(symbol, None)
         return
     p = _ea_params(cfg)
-    resolution = cfg.get("ea_resolution", "5m")
+    resolution = _ea_cfg(cfg).get("ea_resolution", "5m")
     if not _ea_res_ok(resolution):
         resolution = "5m"
     hk = cfg.get("entry_mode") == "hoss_kombi"        # Hoss Kombi: Signal nur, wenn vorher scharf (Wolke / OBV-RSI / Wellenanker)
@@ -2026,7 +2043,7 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None):
 
 async def run_ea_backtest(symbol, cfg, days, exclude_top_n=1):
     max_candles = BACKTEST_MAX_CANDLES.get("green_block", 100_000)
-    resolution = cfg.get("ea_resolution", "5m")
+    resolution = _ea_cfg(cfg).get("ea_resolution", "5m")
     if not _ea_res_ok(resolution):
         resolution = "5m"
     if resolution in SUB_MINUTE_RESOLUTIONS:
