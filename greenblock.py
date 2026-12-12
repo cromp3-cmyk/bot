@@ -544,6 +544,11 @@ async def gb_poll_loop(symbol):
                 await ea_step(symbol)
                 await asyncio.sleep(1.0)
                 continue
+            if cfg["entry_mode"] == "recovery_zones":  # eigene Strategie "Strong Recovery Zones" (recoveryzones.py; Positionsverwaltung aus der EMA-Winkel-Engine)
+                from recoveryzones import rz_step
+                await rz_step(symbol)
+                await asyncio.sleep(1.0)
+                continue
             if cfg["entry_mode"] == "hoss_kombi":     # eigene Strategie "Hoss Kombi" (hosskombi.py; Positionsverwaltung aus der EMA-Winkel-Engine)
                 from hosskombi import hk_step
                 await hk_step(symbol)
@@ -1353,6 +1358,14 @@ def _ea_res_ok(res):
 def _ea_cfg(cfg):
     """Hoss Kombi hat eigene Einstellungen (hk_*) und nur das, was im Pine-Script steht: Signal bei Kerzenschluss, kein Umdrehen, kein Heikin Ashi,
     kein Immer-im-Trade, kein Winkel-Ausstieg, kein eigenes Break-Even. Fuer die gemeinsame Engine wird das hier auf ea_* abgebildet."""
+    if cfg.get("entry_mode") == "recovery_zones":      # Strong Recovery Zones: Signal bei Kerzenschluss, Gegensignal wechselt, SL/TP in $ (rz_*)
+        c = dict(cfg)
+        c.update({
+            "ea_resolution": cfg.get("rz_resolution", "5m"), "ea_alternate": cfg.get("rz_alternate", "false"), "ea_sl_usd": cfg.get("rz_sl_usd", 0), "ea_tp_usd": cfg.get("rz_tp_usd", 0),
+            "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_mode": "flip", "ea_direction": "both", "ea_exit_deg": 0,
+            "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_deg": 0, "ea_be_half": "false", "ea_be_after_tp1": "true", "ea_tp_mode": "single",
+        })
+        return c
     if cfg.get("entry_mode") != "hoss_kombi":
         return cfg
     c = dict(cfg)
@@ -1375,6 +1388,7 @@ def _ea_params(cfg):
     hk = cfg.get("entry_mode") == "hoss_kombi"        # Hoss Kombi: TP1 = VWAP-Mittellinie, TP2 = gegenueberliegendes Band (statt $-TPs)
     return {
         "hk": hk,
+        "nm": "Hoss Kombi" if hk else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
         "ema": max(1, min(500, int(_fl(cfg, "ea_ema_len", 9)))),
         "lookback": max(1, min(100, int(_fl(cfg, "ea_lookback", 3)))),
         "factor": max(0.1, _fl(cfg, "ea_factor", 10.0)),
@@ -1676,7 +1690,7 @@ async def _ea_sl_tp(symbol, price):
     if pos is None or price is None:
         return
     p = _ea_params(cfg)
-    nm = 'Hoss Kombi' if p['hk'] else 'EMA Winkel'
+    nm = p['nm']
     sl, tp = st.get("ea_sl_price"), st.get("ea_tp_price")
     if sl is not None and ((pos == "long" and price <= sl) or (pos == "short" and price >= sl)):
         prot = st.get("ea_be")
@@ -1743,7 +1757,7 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
     if not cfg["bot_active"] or price is None:
         return
     p = _ea_params(cfg)
-    nm = 'Hoss Kombi' if p['hk'] else 'EMA Winkel'
+    nm = p['nm']
     pos = st["position"]
     lbl = f"{round(ang_val, 1)}°" if ang_val is not None else "?"
     if tri is not None:                 # wie im Pine-Script: "Immer nur Wechsel" - ein gleiches Signal wie das letzte wird ignoriert

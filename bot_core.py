@@ -595,6 +595,53 @@ def default_config():
         "ea_tp1_usd": float(os.getenv("EA_TP1_USD", "5")), "ea_tp2_usd": float(os.getenv("EA_TP2_USD", "10")), "ea_tp3_usd": float(os.getenv("EA_TP3_USD", "15")),
         "ea_tp1_pct": float(os.getenv("EA_TP1_PCT", "33")), "ea_tp2_pct": float(os.getenv("EA_TP2_PCT", "33")),
         "ea_be_trigger_usd": float(os.getenv("EA_BE_TRIGGER_USD", "0")), "ea_be_plus_usd": float(os.getenv("EA_BE_PLUS_USD", "0")), "ea_be_deg": float(os.getenv("EA_BE_DEG", "0")),
+        # ===== Strong Recovery Zones (entry_mode recovery_zones) =====
+        "rz_resolution": os.getenv("RZ_RESOLUTION", "5m"), "rz_alternate": os.getenv("RZ_ALTERNATE", "false"), "rz_sl_usd": float(os.getenv("RZ_SL_USD", "0")), "rz_tp_usd": float(os.getenv("RZ_TP_USD", "0")),
+        "rz_side": os.getenv("RZ_SIDE", "both"),
+        "rz_left": float(os.getenv("RZ_LEFT", "10")),
+        "rz_right": float(os.getenv("RZ_RIGHT", "3")),
+        "rz_min_vol": float(os.getenv("RZ_MIN_VOL", "25")),
+        "rz_vol_hi_len": float(os.getenv("RZ_VOL_HI_LEN", "100")),
+        "rz_height_mode": os.getenv("RZ_HEIGHT_MODE", "atr"),
+        "rz_height_atr": float(os.getenv("RZ_HEIGHT_ATR", "0.6")),
+        "rz_min_h": float(os.getenv("RZ_MIN_H", "0.3")),
+        "rz_max_h": float(os.getenv("RZ_MAX_H", "1.0")),
+        "rz_atr_len": float(os.getenv("RZ_ATR_LEN", "200")),
+        "rz_max_zones": float(os.getenv("RZ_MAX_ZONES", "40")),
+        "rz_max_life": float(os.getenv("RZ_MAX_LIFE", "1000")),
+        "rz_merge_atr": float(os.getenv("RZ_MERGE_ATR", "1.0")),
+        "rz_break_tol": float(os.getenv("RZ_BREAK_TOL", "0.2")),
+        "rz_flip": os.getenv("RZ_FLIP", "true"),
+        "rz_rec_atr": float(os.getenv("RZ_REC_ATR", "1.0")),
+        "rz_test_win": float(os.getenv("RZ_TEST_WIN", "20")),
+        "rz_sweep_atr": float(os.getenv("RZ_SWEEP_ATR", "0.15")),
+        "rz_reclaim": os.getenv("RZ_RECLAIM", "far"),
+        "rz_wick_min": float(os.getenv("RZ_WICK_MIN", "0.4")),
+        "rz_rsi_on": os.getenv("RZ_RSI_ON", "false"),
+        "rz_rsi_len": float(os.getenv("RZ_RSI_LEN", "14")),
+        "rz_rsi_win": float(os.getenv("RZ_RSI_WIN", "8")),
+        "rz_rsi_os": float(os.getenv("RZ_RSI_OS", "40")),
+        "rz_rsi_ob": float(os.getenv("RZ_RSI_OB", "60")),
+        "rz_w_vol": float(os.getenv("RZ_W_VOL", "0.3")),
+        "rz_w_dep": float(os.getenv("RZ_W_DEP", "0.3")),
+        "rz_w_def": float(os.getenv("RZ_W_DEF", "0.25")),
+        "rz_w_swp": float(os.getenv("RZ_W_SWP", "0.15")),
+        "rz_sweep_norm": float(os.getenv("RZ_SWEEP_NORM", "2.0")),
+        "rz_decay_on": os.getenv("RZ_DECAY_ON", "true"),
+        "rz_decay_bars": float(os.getenv("RZ_DECAY_BARS", "400")),
+        "rz_decay_floor": float(os.getenv("RZ_DECAY_FLOOR", "0.7")),
+        "rz_sig_min": float(os.getenv("RZ_SIG_MIN", "4.5")),
+        "rz_sig_zone_min": float(os.getenv("RZ_SIG_ZONE_MIN", "5.0")),
+        "rz_vol_len": float(os.getenv("RZ_VOL_LEN", "20")),
+        "rz_depth_ref": float(os.getenv("RZ_DEPTH_REF", "1.0")),
+        "rz_disp_ref": float(os.getenv("RZ_DISP_REF", "1.0")),
+        "rz_vol_ref": float(os.getenv("RZ_VOL_REF", "2.0")),
+        "rz_tw_depth": float(os.getenv("RZ_TW_DEPTH", "1.0")),
+        "rz_tw_wick": float(os.getenv("RZ_TW_WICK", "1.0")),
+        "rz_tw_vol": float(os.getenv("RZ_TW_VOL", "1.0")),
+        "rz_tw_base": float(os.getenv("RZ_TW_BASE", "1.0")),
+        "rz_tw_disp": float(os.getenv("RZ_TW_DISP", "1.0")),
+        "rz_tw_speed": float(os.getenv("RZ_TW_SPEED", "1.0")),
         # ===== Hoss Kombi (entry_mode hoss_kombi): Scharfschaltung fuer das EMA-Winkel-Signal (Signal/SL/BE-Einstellungen = ea_*) =====
         "hk_resolution": os.getenv("HK_RESOLUTION", "5m"), "hk_ema_len": int(os.getenv("HK_EMA_LEN", "9")), "hk_lookback": int(os.getenv("HK_LOOKBACK", "3")),
         "hk_factor": float(os.getenv("HK_FACTOR", "10")), "hk_entry_deg": float(os.getenv("HK_ENTRY_DEG", "75")), "hk_alternate": os.getenv("HK_ALTERNATE", "true"),
@@ -1188,6 +1235,7 @@ _STRATEGY_STATE_RESETS = {
     "green_grid": ("greenblock", "_gg_reset_state"),
     "ema_angle": ("greenblock", "_ea_reset_state"),
     "hoss_kombi": ("greenblock", "_ea_reset_state"),
+    "recovery_zones": ("greenblock", "_ea_reset_state"),
     "pivot_reversal": ("pivot", "_pv_reset_state"),
     "lsob": ("lsob", "_lb_reset_state"),
     "rlm": ("rlm", "_rlm_reset_state"),
@@ -2321,6 +2369,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <option value="green_grid">Green Block Grid (Kauf bei Berührung einer Zone, Nachkäufe an weiteren Zonen, alles verkaufen erst an einer Zone UND im Plus)</option>
       <option value="ema_angle">EMA Winkel (Steigungswinkel der EMA in ATR kreuzt ±Schwelle, z.B. 75°)</option>
       <option value="hoss_kombi">Hoss Kombi (EMA-Winkel-Signal, nur wenn vorher scharf: VWAP-Wolke + OBV-RSI + Wellenanker; TP1 = VWAP-Mittellinie, TP2 = Gegenband)</option>
+      <option value="recovery_zones">Strong Recovery Zones (Pivot-Zonen, Signal bei Sweep-Reclaim oder Rejection mit Score, ◆ bestätigte Holds; Gegensignal wechselt)</option>
       <option value="mom_field">Momentum-Feld (BUY/SELL beim Nulldurchgang des Momentums, Hintergrund rot/grün, SL/TP, Teil-TPs)</option>
       <option value="lsob">LSOB (Sweep → Box → Ausbruch → Retest → Ablehnungskerze, TP 1:2, Break-Even bei halbem Ziel)</option>
       <option value="wae_ema">WAE-Zonen + EMA9 (WAE-Zone aus höherem Zeitrahmen, CALL/PUT bei Zone + EMA, wählbarer Ausstieg, optional $-SL/-TP)</option>
@@ -2988,6 +3037,57 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="hoss_kombi"><label>Wellenanker: Signallinien-Glättung</label><input type="number" step="1" min="1" id="hk_sig"></div>
   <div data-mode="hoss_kombi"><label>Wellenanker: Wellen-Skalierung</label><input type="number" step="0.05" min="0.5" max="3" id="hk_wscale"></div>
   <div data-mode="hoss_kombi"><label>Wellenanker: Quelle</label><select class="cfg" id="hk_wsrc"><option value="close">Close</option><option value="hlc3">HLC3</option><option value="ohlc4">OHLC4</option><option value="hl2">HL2</option></select></div>
+  <div data-mode="recovery_zones" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🟩 <b>Strong Recovery Zones</b>: aus Pivots entstehen Demand-/Supply-Zonen (mit Volumen-Filter und Score). Ein <b>Signal</b> gibt es, wenn der Kurs eine Zone testet und entweder per <b>Sweep-Reclaim</b> (kurz hinter die Zone, dann zurück) oder per <b>Rejection</b> (Docht an der Zone) abprallt, die Zone und das Signal genug Score haben. Demand = <b>LONG</b>, Supply = <b>SHORT</b>. ◆ im Chart = bestätigter Hold. Einstieg zum Kerzenschluss, Gegensignal wechselt die Richtung. Das Pine zeigt nur Signale, deshalb sind SL/TP hier einfache $-Werte (0 = aus). Monte-Carlo und Labels aus dem Pine sind nicht dabei.</div>
+  <div data-mode="recovery_zones"><label>Zeitrahmen (ab 1 Minute, weil Volumen nötig ist)</label><select class="cfg" id="rz_resolution"><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="100m">100 Minuten</option><option value="110m">110 Minuten</option><option value="120m">120 Minuten</option><option value="130m">130 Minuten</option><option value="140m">140 Minuten</option><option value="150m">150 Minuten</option><option value="160m">160 Minuten</option><option value="170m">170 Minuten</option><option value="180m">180 Minuten</option><option value="190m">190 Minuten</option><option value="200m">200 Minuten</option><option value="210m">210 Minuten</option><option value="220m">220 Minuten</option><option value="230m">230 Minuten</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
+    <input type="number" step="1" min="1" id="rz_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;"></div>
+  <div data-mode="recovery_zones"><label>Nur Wechsel Long/Short</label><select class="cfg" id="rz_alternate"><option value="false">Nein</option><option value="true">Ja</option></select></div>
+  <div data-mode="recovery_zones"><label>SL ($ Verlust der Position, 0 = aus)</label><input type="number" step="0.5" min="0" id="rz_sl_usd"></div>
+  <div data-mode="recovery_zones"><label>TP ($ Gewinn der Position, 0 = aus)</label><input type="number" step="0.5" min="0" id="rz_tp_usd"></div>
+  <div data-mode="recovery_zones"><label>Zonen-Seite</label><select class="cfg" id="rz_side"><option value="both">Beide</option><option value="demand">Nur Demand (Long)</option><option value="supply">Nur Supply (Short)</option></select></div>
+  <div data-mode="recovery_zones"><label>Pivot links (Kerzen)</label><input type="number" step="1" min="2" max="50" id="rz_left"></div>
+  <div data-mode="recovery_zones"><label>Pivot rechts (Kerzen)</label><input type="number" step="1" min="1" max="20" id="rz_right"></div>
+  <div data-mode="recovery_zones"><label>Min. Pivot-Volumen-Rang (%)</label><input type="number" step="1" min="0" max="100" id="rz_min_vol"></div>
+  <div data-mode="recovery_zones"><label>Volumen-Rang-Fenster</label><input type="number" step="1" min="10" max="500" id="rz_vol_hi_len"></div>
+  <div data-mode="recovery_zones"><label>Zonenhöhe</label><select class="cfg" id="rz_height_mode"><option value="atr">Normalisierte ATR</option><option value="band">Volumen-Docht-Band</option></select></div>
+  <div data-mode="recovery_zones"><label>Normalisierte Höhe (ATR)</label><input type="number" step="0.05" min="0.05" max="10" id="rz_height_atr"></div>
+  <div data-mode="recovery_zones"><label>Band Min-Höhe (ATR)</label><input type="number" step="0.05" min="0.05" max="5" id="rz_min_h"></div>
+  <div data-mode="recovery_zones"><label>Band Max-Höhe (ATR)</label><input type="number" step="0.05" min="0.1" max="10" id="rz_max_h"></div>
+  <div data-mode="recovery_zones"><label>ATR-Länge</label><input type="number" step="1" min="5" max="500" id="rz_atr_len"></div>
+  <div data-mode="recovery_zones"><label>Max. Zonen live</label><input type="number" step="1" min="2" max="120" id="rz_max_zones"></div>
+  <div data-mode="recovery_zones"><label>Max. Zonen-Lebensdauer (Kerzen)</label><input type="number" step="10" min="50" max="5000" id="rz_max_life"></div>
+  <div data-mode="recovery_zones"><label>Min. Zonenabstand (ATR)</label><input type="number" step="0.1" min="0" max="10" id="rz_merge_atr"></div>
+  <div data-mode="recovery_zones"><label>Bruch-Toleranz (ATR)</label><input type="number" step="0.05" min="0" max="5" id="rz_break_tol"></div>
+  <div data-mode="recovery_zones"><label>Gebrochene Zonen in Breaker umkehren</label><select class="cfg" id="rz_flip"><option value="true">Ja</option><option value="false">Nein</option></select></div>
+  <div data-mode="recovery_zones"><label>Recovery-Ziel (ATR hinter der Zone)</label><input type="number" step="0.1" min="0.2" max="6" id="rz_rec_atr"></div>
+  <div data-mode="recovery_zones"><label>Test-Fenster (Kerzen)</label><input type="number" step="1" min="3" max="200" id="rz_test_win"></div>
+  <div data-mode="recovery_zones"><label>Sweep-Tiefe (ATR hinter dem fernen Rand)</label><input type="number" step="0.01" min="0.02" max="4" id="rz_sweep_atr"></div>
+  <div data-mode="recovery_zones"><label>Sweep-Reclaim-Close</label><select class="cfg" id="rz_reclaim"><option value="far">Ferner Rand</option><option value="mid">Mittellinie</option><option value="near">Naher Rand</option></select></div>
+  <div data-mode="recovery_zones"><label>Rejection-Docht min. (Anteil der Kerze)</label><input type="number" step="0.05" min="0.1" max="0.95" id="rz_wick_min"></div>
+  <div data-mode="recovery_zones"><label>RSI-Extrem für Signale verlangen</label><select class="cfg" id="rz_rsi_on"><option value="true">Ja</option><option value="false">Nein</option></select></div>
+  <div data-mode="recovery_zones"><label>RSI-Länge</label><input type="number" step="1" min="2" max="100" id="rz_rsi_len"></div>
+  <div data-mode="recovery_zones"><label>RSI-Extrem-Fenster</label><input type="number" step="1" min="1" max="60" id="rz_rsi_win"></div>
+  <div data-mode="recovery_zones"><label>RSI überverkauft ≤</label><input type="number" step="1" min="5" max="50" id="rz_rsi_os"></div>
+  <div data-mode="recovery_zones"><label>RSI überkauft ≥</label><input type="number" step="1" min="50" max="95" id="rz_rsi_ob"></div>
+  <div data-mode="recovery_zones"><label>Zonen-Gewicht · Pivot-Volumen</label><input type="number" step="0.05" min="0" max="1" id="rz_w_vol"></div>
+  <div data-mode="recovery_zones"><label>Zonen-Gewicht · Abgang</label><input type="number" step="0.05" min="0" max="1" id="rz_w_dep"></div>
+  <div data-mode="recovery_zones"><label>Zonen-Gewicht · Verteidigung</label><input type="number" step="0.05" min="0" max="1" id="rz_w_def"></div>
+  <div data-mode="recovery_zones"><label>Zonen-Gewicht · Confluence & Sweeps</label><input type="number" step="0.05" min="0" max="1" id="rz_w_swp"></div>
+  <div data-mode="recovery_zones"><label>Confluences + Reclaims für vollen Wert</label><input type="number" step="0.5" min="1" max="20" id="rz_sweep_norm"></div>
+  <div data-mode="recovery_zones"><label>Zonen-Score nachlassen, wenn ignoriert</label><select class="cfg" id="rz_decay_on"><option value="true">Ja</option><option value="false">Nein</option></select></div>
+  <div data-mode="recovery_zones"><label>Voller Verfall nach (Leerlauf-Kerzen)</label><input type="number" step="10" min="20" max="5000" id="rz_decay_bars"></div>
+  <div data-mode="recovery_zones"><label>Verfalls-Untergrenze</label><input type="number" step="0.05" min="0.1" max="1" id="rz_decay_floor"></div>
+  <div data-mode="recovery_zones"><label>Min. Signal-Score</label><input type="number" step="0.5" min="0" max="10" id="rz_sig_min"></div>
+  <div data-mode="recovery_zones"><label>Min. Zonen-Score für Signale</label><input type="number" step="0.5" min="0" max="10" id="rz_sig_zone_min"></div>
+  <div data-mode="recovery_zones"><label>Volumen-Basislänge</label><input type="number" step="1" min="2" max="500" id="rz_vol_len"></div>
+  <div data-mode="recovery_zones"><label>Grab-Tiefe Referenz (ATR)</label><input type="number" step="0.1" min="0.2" max="6" id="rz_depth_ref"></div>
+  <div data-mode="recovery_zones"><label>Reclaim-Versatz Referenz (ATR)</label><input type="number" step="0.1" min="0.1" max="6" id="rz_disp_ref"></div>
+  <div data-mode="recovery_zones"><label>Volumen-Spitze Referenz (x)</label><input type="number" step="0.1" min="1.1" max="8" id="rz_vol_ref"></div>
+  <div data-mode="recovery_zones"><label>Signal-Gewicht · Grab-Tiefe</label><input type="number" step="0.1" min="0" max="3" id="rz_tw_depth"></div>
+  <div data-mode="recovery_zones"><label>Signal-Gewicht · Rejection-Docht</label><input type="number" step="0.1" min="0" max="3" id="rz_tw_wick"></div>
+  <div data-mode="recovery_zones"><label>Signal-Gewicht · Volumen-Spitze</label><input type="number" step="0.1" min="0" max="3" id="rz_tw_vol"></div>
+  <div data-mode="recovery_zones"><label>Signal-Gewicht · Zonen-Score</label><input type="number" step="0.1" min="0" max="3" id="rz_tw_base"></div>
+  <div data-mode="recovery_zones"><label>Signal-Gewicht · Versatz</label><input type="number" step="0.1" min="0" max="3" id="rz_tw_disp"></div>
+  <div data-mode="recovery_zones"><label>Signal-Gewicht · Tempo</label><input type="number" step="0.1" min="0" max="3" id="rz_tw_speed"></div>
   <div data-mode="ema_angle"><label>Zeitrahmen</label><select class="cfg" id="ea_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="100m">100 Minuten</option><option value="110m">110 Minuten</option><option value="120m">120 Minuten</option><option value="130m">130 Minuten</option><option value="140m">140 Minuten</option><option value="150m">150 Minuten</option><option value="160m">160 Minuten</option><option value="170m">170 Minuten</option><option value="180m">180 Minuten</option><option value="190m">190 Minuten</option><option value="200m">200 Minuten</option><option value="210m">210 Minuten</option><option value="220m">220 Minuten</option><option value="230m">230 Minuten</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
     <input type="number" step="1" min="1" id="ea_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;"></div>
   <div data-mode="ema_angle"><label>EMA-Länge</label><input type="number" step="1" min="1" max="500" id="ea_ema_len"></div>
@@ -5260,6 +5360,8 @@ function renderMiniCandles(hist) {
 }
 
 const HK_NUM = ['hk_mid_band_pct', 'hk_sl_usd', 'hk_tp1_pct', 'hk_length', 'hk_rsi_len', 'hk_rsi_hi', 'hk_rsi_lo', 'hk_rsi_look', 'hk_wa_lvl', 'hk_wa_look', 'hk_n1', 'hk_n2', 'hk_sig', 'hk_wscale', 'hk_sl_buf_pct'];
+const RZ_NUM = ['rz_sl_usd', 'rz_tp_usd', 'rz_left', 'rz_right', 'rz_min_vol', 'rz_vol_hi_len', 'rz_height_atr', 'rz_min_h', 'rz_max_h', 'rz_atr_len', 'rz_max_zones', 'rz_max_life', 'rz_merge_atr', 'rz_break_tol', 'rz_rec_atr', 'rz_test_win', 'rz_sweep_atr', 'rz_wick_min', 'rz_rsi_len', 'rz_rsi_win', 'rz_rsi_os', 'rz_rsi_ob', 'rz_w_vol', 'rz_w_dep', 'rz_w_def', 'rz_w_swp', 'rz_sweep_norm', 'rz_decay_bars', 'rz_decay_floor', 'rz_sig_min', 'rz_sig_zone_min', 'rz_vol_len', 'rz_depth_ref', 'rz_disp_ref', 'rz_vol_ref', 'rz_tw_depth', 'rz_tw_wick', 'rz_tw_vol', 'rz_tw_base', 'rz_tw_disp', 'rz_tw_speed'];
+const RZ_SEL = ['rz_alternate', 'rz_side', 'rz_height_mode', 'rz_flip', 'rz_reclaim', 'rz_rsi_on', 'rz_decay_on'];
 const HK_SEL = ['hk_be_half', 'hk_alternate', 'hk_tp_band', 'hk_dev_type', 'hk_ls', 'hk_beyond3', 'hk_rsi_on', 'hk_wave_on', 'hk_wa_mode', 'hk_wsrc', 'hk_sl_mode'];
 
 function updateModeFields() {
@@ -5719,6 +5821,8 @@ function wacSigMarkers(d) {
     : m.kind === 'pivot_high' ? {time: m.time, position: 'aboveBar', color: '#facc15', shape: 'circle', text: m.text || ''}
     : m.kind === 'exit_x'
     ? {time: m.time, position: m.dir === 'long' ? 'aboveBar' : 'belowBar', color: '#9ca3af', shape: 'circle', text: m.text || ''}
+    : m.kind === 'hold_long' || m.kind === 'hold_short'
+    ? {time: m.time, position: m.kind === 'hold_long' ? 'belowBar' : 'aboveBar', color: m.kind === 'hold_long' ? '#21c997' : '#cc24e2', shape: 'circle', size: 0, text: m.text || '◆'}
     : m.kind === 'long'
     ? {time: m.time, position: 'belowBar', color: '#22c55e', shape: 'arrowUp', text: m.text || ''}
     : {time: m.time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: m.text || ''});
@@ -6014,7 +6118,7 @@ function getResolutionField(fieldId) {
   }
   return select.value;
 }
-document.querySelectorAll('#sa_resolution, #zl_resolution, #vc_resolution, #gq_resolution, #da_resolution, #es_resolution, #ht_resolution, #cp_resolution, #utb_resolution, #wtc_resolution, #pk_resolution, #pk_mtf_tf1, #pk_mtf_tf2, #pk_mtf_tf3, #utb_mtf_tf1, #utb_mtf_tf2, #utb_mtf_tf3, #fr_resolution, #cd_resolution, #fr_zscore_resolution, #cd_zscore_resolution, #rf_resolution, #rf_zscore_resolution, #utb_zscore_resolution, #fr_mtf_tf1, #fr_adx_resolution, #sr_resolution, #sr_adx_resolution, #sr_ema_resolution, #hvd_resolution, #hvd_adx_filter_resolution, #ab_resolution, #er_resolution, #mt_resolution, #pm_resolution, #wd_resolution, #mf_resolution, #ar_resolution, #gb_resolution, #ea_resolution, #hk_resolution, #pv_resolution, #lb_resolution, #we_resolution, #pa_resolution, #dv_resolution, #ab_trend_filter_resolution, #hvd_trend_filter_resolution, #scalp_timeframe, #scalp_supertrend_filter_resolution, #liq_timeframe, #wa_timeframe').forEach(sel => {
+document.querySelectorAll('#sa_resolution, #zl_resolution, #vc_resolution, #gq_resolution, #da_resolution, #es_resolution, #ht_resolution, #cp_resolution, #utb_resolution, #wtc_resolution, #pk_resolution, #pk_mtf_tf1, #pk_mtf_tf2, #pk_mtf_tf3, #utb_mtf_tf1, #utb_mtf_tf2, #utb_mtf_tf3, #fr_resolution, #cd_resolution, #fr_zscore_resolution, #cd_zscore_resolution, #rf_resolution, #rf_zscore_resolution, #utb_zscore_resolution, #fr_mtf_tf1, #fr_adx_resolution, #sr_resolution, #sr_adx_resolution, #sr_ema_resolution, #hvd_resolution, #hvd_adx_filter_resolution, #ab_resolution, #er_resolution, #mt_resolution, #pm_resolution, #wd_resolution, #mf_resolution, #ar_resolution, #gb_resolution, #ea_resolution, #hk_resolution, #rz_resolution, #pv_resolution, #lb_resolution, #we_resolution, #pa_resolution, #dv_resolution, #ab_trend_filter_resolution, #hvd_trend_filter_resolution, #scalp_timeframe, #scalp_supertrend_filter_resolution, #liq_timeframe, #wa_timeframe').forEach(sel => {
   sel.addEventListener('change', () => {
     const customInput = document.getElementById(sel.id + '_custom_minutes');
     customInput.style.display = sel.value === 'custom' ? '' : 'none';
@@ -8131,6 +8235,9 @@ async function refresh() {
     document.getElementById('ea_alternate').value = String(data.config.ea_alternate).toLowerCase() === 'false' ? 'false' : 'true';
     document.getElementById('ea_heikin').value = String(data.config.ea_heikin).toLowerCase() === 'true' ? 'true' : 'false';
     setResolutionField('hk_resolution', data.config.hk_resolution || '5m');
+    setResolutionField('rz_resolution', data.config.rz_resolution || '5m');
+    RZ_NUM.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id]; });
+    RZ_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
     HK_NUM.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id]; });
     HK_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
     document.getElementById('ea_instant').value = String(data.config.ea_instant).toLowerCase() === 'false' ? 'false' : 'true';
@@ -8763,6 +8870,9 @@ function buildConfigPayload() {
     ea_alternate: document.getElementById('ea_alternate').value,
     ea_heikin: document.getElementById('ea_heikin').value,
     hk_resolution: getResolutionField('hk_resolution'),
+    rz_resolution: getResolutionField('rz_resolution'),
+    ...Object.fromEntries(RZ_NUM.map(id => [id, parseFloat(document.getElementById(id).value) || 0])),
+    ...Object.fromEntries(RZ_SEL.map(id => [id, document.getElementById(id).value])),
     ...Object.fromEntries(HK_NUM.map(id => [id, parseFloat(document.getElementById(id).value) || 0])),
     ...Object.fromEntries(HK_SEL.map(id => [id, document.getElementById(id).value])),
     ea_always_in: document.getElementById('ea_always_in').value,
@@ -9359,7 +9469,7 @@ async def handle_config_update(request):
                 "er_tp1_close_pct", "er_tp2_close_pct", "er_sl_to_breakeven_on_tp1", "er_sl_to_tp1_on_tp2", "er_sl_cooldown_seconds",
                 "dv_resolution", "dv_sens", "dv_direction_mode", "dv_exit_mode", "dv_sl_usd", "dv_tp_usd", "dv_trail_usd", "dv_invert", "zl_resolution", "zl_length", "zl_mult", "zl_entry_mode", "zl_direction_mode", "zl_adx_min", "zl_adx_len", "zl_adx_directional", "zl_be_usd", "zl_trail_usd", "zl_trail_start_usd", "zl_ema_on", "zl_ema_len", "zl_ema_tf", "zl_invert", "zl_wf_on", "zl_wf_zone", "zl_wf_bars", "zl_exit_mode",
                 "zl_flip_on_exit", "zl_sl_mode", "zl_sl_trail", "zl_sl_usd", "zl_tp1_usd", "zl_tp1_pct", "zl_tp2_usd", "zl_tp2_pct",
-                "dv_sl_cooldown_seconds", "ea_instant", "ea_alternate", "ea_heikin", "hk_resolution", "hk_ema_len", "hk_lookback", "hk_factor", "hk_entry_deg", "hk_sl_usd", "hk_alternate", "hk_be_half", "hk_mid_band_pct", "hk_sl_mode", "hk_sl_buf_pct", "hk_tp1_pct", "hk_cloud_look", "hk_length", "hk_rsi_len", "hk_rsi_hi", "hk_rsi_lo", "hk_rsi_look", "hk_wa_lvl", "hk_wa_look", "hk_n1", "hk_n2", "hk_sig", "hk_wscale", "hk_tp_band", "hk_cloud_on", "hk_dev_type", "hk_ls", "hk_beyond3", "hk_rsi_on", "hk_wave_on", "hk_wa_mode", "hk_wsrc", "ea_always_in", "ea_tp_mode", "ea_tp1_usd", "ea_tp2_usd", "ea_tp3_usd", "ea_tp1_pct", "ea_tp2_pct", "ea_be_trigger_usd", "ea_be_plus_usd", "ea_be_deg", "ea_be_after_tp1", "ea_sl_to_tp1_on_tp2", "ea_resolution", "ea_ema_len", "ea_lookback", "ea_factor", "ea_entry_deg", "ea_exit_deg", "ea_atr_len", "ea_exit_mode", "ea_direction", "ea_invert", "ea_sl_usd", "ea_tp_usd", "gg_direction", "gg_level", "gg_fine_shift", "gg_width", "gg_max_entries", "gg_min_profit_usd", "gg_sl_usd", "gg_resolution", "gb_resolution", "gb_level", "gb_invert", "gb_wf_on", "gb_wf_tf", "gb_wf_line", "gb_wf_n1", "gb_wf_n2", "gb_wf_sig", "gb_wf_scale", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_always_in", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
+                "dv_sl_cooldown_seconds", "ea_instant", "ea_alternate", "ea_heikin", "rz_resolution", "rz_sl_usd", "rz_tp_usd", "rz_left", "rz_right", "rz_min_vol", "rz_vol_hi_len", "rz_height_atr", "rz_min_h", "rz_max_h", "rz_atr_len", "rz_max_zones", "rz_max_life", "rz_merge_atr", "rz_break_tol", "rz_rec_atr", "rz_test_win", "rz_sweep_atr", "rz_wick_min", "rz_rsi_len", "rz_rsi_win", "rz_rsi_os", "rz_rsi_ob", "rz_w_vol", "rz_w_dep", "rz_w_def", "rz_w_swp", "rz_sweep_norm", "rz_decay_bars", "rz_decay_floor", "rz_sig_min", "rz_sig_zone_min", "rz_vol_len", "rz_depth_ref", "rz_disp_ref", "rz_vol_ref", "rz_tw_depth", "rz_tw_wick", "rz_tw_vol", "rz_tw_base", "rz_tw_disp", "rz_tw_speed", "rz_alternate", "rz_side", "rz_height_mode", "rz_flip", "rz_reclaim", "rz_rsi_on", "rz_decay_on", "hk_resolution", "hk_ema_len", "hk_lookback", "hk_factor", "hk_entry_deg", "hk_sl_usd", "hk_alternate", "hk_be_half", "hk_mid_band_pct", "hk_sl_mode", "hk_sl_buf_pct", "hk_tp1_pct", "hk_cloud_look", "hk_length", "hk_rsi_len", "hk_rsi_hi", "hk_rsi_lo", "hk_rsi_look", "hk_wa_lvl", "hk_wa_look", "hk_n1", "hk_n2", "hk_sig", "hk_wscale", "hk_tp_band", "hk_cloud_on", "hk_dev_type", "hk_ls", "hk_beyond3", "hk_rsi_on", "hk_wave_on", "hk_wa_mode", "hk_wsrc", "ea_always_in", "ea_tp_mode", "ea_tp1_usd", "ea_tp2_usd", "ea_tp3_usd", "ea_tp1_pct", "ea_tp2_pct", "ea_be_trigger_usd", "ea_be_plus_usd", "ea_be_deg", "ea_be_after_tp1", "ea_sl_to_tp1_on_tp2", "ea_resolution", "ea_ema_len", "ea_lookback", "ea_factor", "ea_entry_deg", "ea_exit_deg", "ea_atr_len", "ea_exit_mode", "ea_direction", "ea_invert", "ea_sl_usd", "ea_tp_usd", "gg_direction", "gg_level", "gg_fine_shift", "gg_width", "gg_max_entries", "gg_min_profit_usd", "gg_sl_usd", "gg_resolution", "gb_resolution", "gb_level", "gb_invert", "gb_wf_on", "gb_wf_tf", "gb_wf_line", "gb_wf_n1", "gb_wf_n2", "gb_wf_sig", "gb_wf_scale", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_always_in", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
                 "vc_resolution","vc_ema_len","vc_source","vc_anchor","vc_band_mult","vc_band_volume","vc_direction_mode","vc_sl_buffer_pct","vc_be_pct","vc_tp_mode","vc_tp_usd","vc_wa_tf","vc_wa_src","vc_wa_n1","vc_wa_n2","vc_wa_sig_len","vc_wa_wave_scale","vc_wa_zone","vc_tp1_on","vc_tp1_rr","vc_tp1_pct","vc_adx_min","vc_adx_len","vc_adx_directional","vc_cross_min_pct","vc_cross_confirm","rlm_resolution","rlm_swing_len","rlm_level_tol","rlm_min_touches","rlm_half_life","rlm_levels_per_side","rlm_min_score","rlm_reject_clv","rlm_cooldown","rlm_sl_usd","rlm_tp_usd","rlm_atr_len","rlm_tp1_r","rlm_tp2_r","rlm_tp3_r","rlm_tp1_close_pct","rlm_tp2_close_pct","rlm_direction_mode","rlm_candle_type","rlm_trend_filter","rlm_trend_tf","rlm_trend_mode","rlm_trend_ilen","rlm_trend_slen","rlm_sl_mode","rlm_be_after_tp1","rlm_reverse",
                 "tfl_resolution", "tfl_trend_tf", "tfl_trend_mode", "tfl_trend_ilen", "tfl_trend_slen", "tfl_direction_mode", "tfl_tp_usd", "tfl_sl_usd", "tfl_max_entries", "tfl_flip_mode",
                 "pm_resolution", "pm_len", "pm_long", "pm_short", "pm_direction_mode", "pm_sl_usd", "pm_tp_usd", "pm_trail_usd", "pm_sl_cooldown_seconds",
@@ -9493,6 +9603,7 @@ async def handle_wa_live_chart(request):
     is_gg = cfg.get("entry_mode") == "green_grid"
     is_ea = cfg.get("entry_mode") == "ema_angle"
     is_hk = cfg.get("entry_mode") == "hoss_kombi"
+    is_rz = cfg.get("entry_mode") == "recovery_zones"
     is_pv = cfg.get("entry_mode") == "pivot_reversal"
     is_lb = cfg.get("entry_mode") == "lsob"
     is_tfl = cfg.get("entry_mode") == "trendfolge"
@@ -9503,7 +9614,7 @@ async def handle_wa_live_chart(request):
     tf = request.query.get("tf", "")
     SUBMIN = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "45s": 45}
     if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN:
-        tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
+        tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("rz_resolution", "5m") if is_rz else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
         if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
             tf = "5m"
     if tf in SUBMIN:
@@ -9519,7 +9630,12 @@ async def handle_wa_live_chart(request):
     if len(c) < n1 + n2 + sl + 21:
         return web.json_response({"ok": False, "reason": "lädt noch … (zu wenig Kerzen)"})
     payload = None
-    if is_hk:
+    if is_rz:
+        from recoveryzones import rz_chart_payload
+        payload = await rz_chart_payload(symbol, cfg, tf)
+        if payload is None:
+            return web.json_response({"ok": False, "reason": "lädt noch … (Kerzen mit Volumen fehlen)"})
+    elif is_hk:
         from hosskombi import hk_chart_payload
         payload = await hk_chart_payload(symbol, cfg, tf)
         if payload is None:
@@ -9759,6 +9875,9 @@ async def handle_backtest(request):
         elif entry_mode == "hoss_kombi":
             from hosskombi import run_hk_backtest
             _bt_job = run_hk_backtest(symbol, cfg, days, exclude_top_n)
+        elif entry_mode == "recovery_zones":
+            from recoveryzones import run_rz_backtest
+            _bt_job = run_rz_backtest(symbol, cfg, days, exclude_top_n)
         else:
             _bt_job = run_backtest(symbol, entry_mode, cfg, days, exclude_top_n)
         result = await asyncio.wait_for(
