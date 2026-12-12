@@ -345,3 +345,42 @@ def hk_half_trigger(direction, entry, b):
     if (direction == "long" and mid <= entry) or (direction == "short" and mid >= entry):
         return None
     return entry + (mid - entry) / 2.0
+
+
+async def hk_chart_payload(symbol, cfg, tf):
+    """Chart: Kerzen (mit Volumen geholt), VWAP-Mittellinie, Band um die Mittellinie, Dev-2-/Dev-3-Baender und die SCHARFEN Signale (L/S wie im Pine).
+    Die Linien kommen als gb_lines (das Dashboard macht daraus Overlays)."""
+    from greenblock import _ea_params, _res_seconds, ea_signals
+    p = _ea_params(cfg)
+    hp = hk_params(cfg)
+    res_s = _res_seconds(tf)
+    d = await hk_fetch_vol(symbol, tf, 1000, res_s, cfg.get("binance_market_type", "spot"))
+    if not d or len(d[4]) < hk_warm(hp) + 5:
+        return None
+    ts, o, h, l, c, v = d
+    m = len(c) - 1                                   # die letzte ist die laufende Kerze
+    oc, hc, lc, cc, vc = o[:m], h[:m], l[:m], c[:m], v[:m]
+    arm_l, arm_s, _info, bands = hk_arming(oc, hc, lc, cc, vc, cfg)
+    buy, sell, _xl, _xs, ang, _ema = ea_signals(hc, lc, cc, p, oc)
+    markers, last_sig = [], None
+    for i in range(m):
+        dr = "long" if (buy[i] and arm_l[i]) else "short" if (sell[i] and arm_s[i]) else None
+        if dr is None or (buy[i] and sell[i]) or (p["alternate"] and dr == last_sig):
+            continue
+        last_sig = dr
+        markers.append({"time": ts[i] // 1000, "kind": dr, "price": c[i], "text": f"{'L' if dr == 'long' else 'S'} {round(ang[i])}°"})
+    w = hp["mid_pct"] / 100.0
+
+    def line(key, label, vals):
+        return {"key": key, "label": label, "data": [{"time": ts[i] // 1000, "value": round(vals[i], 8)} for i in range(m) if vals[i] is not None]}
+    mid = bands["mid"]
+    lines = [line("hk_mid", "VWAP (Mittellinie)", mid)]
+    if w > 0:
+        lines.append(line("hk_midlo", f"Band -{hp['mid_pct']:g}% (Long-TP1)", [x * (1 - w) if x is not None else None for x in mid]))
+        lines.append(line("hk_midhi", f"Band +{hp['mid_pct']:g}% (Short-TP1)", [x * (1 + w) if x is not None else None for x in mid]))
+    lines += [line("hk_up2", "Upper Dev 2", bands["up2"]), line("hk_lo2", "Lower Dev 2", bands["lo2"]),
+              line("hk_up3", "Upper Dev 3", bands["up3"]), line("hk_lo3", "Lower Dev 3", bands["lo3"])]
+    off = max(0, len(c) - 1000)
+    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, len(c))]
+    return {"candles": candles, "wt1": [], "wt2": [], "markers": [mk for mk in markers if mk["time"] >= candles[0]["time"]], "levels": [], "boxes": [],
+            "gb_lines": lines, "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": len(c)}
