@@ -43,6 +43,10 @@ RZ_SPEC = [
     ("decay_on", "Zonen-Score nachlassen, wenn ignoriert", "bool", "true", None),
     ("decay_bars", "Voller Verfall nach (Leerlauf-Kerzen)", "num", 400, (20, 5000, 10)),
     ("decay_floor", "Verfalls-Untergrenze", "num", 0.7, (0.1, 1, 0.05)),
+    ("trade_recl", "Einstieg auf SWEEP RECLAIM", "bool", "true", None),
+    ("trade_rej", "Einstieg auf REJECTION", "bool", "true", None),
+    ("strong_min", "Nur Signale mit Score ab … (0 = alle; im Pine gilt ab 7 als „Strong“)", "num", 0.0, (0, 10, 0.5)),
+    ("trade_hold", "Einstieg auf bestätigten Hold ◆ (Demand = Long, Supply = Short)", "bool", "false", None),
     ("sig_min", "Min. Signal-Score", "num", 4.5, (0, 10, 0.5)),
     ("sig_zone_min", "Min. Zonen-Score für Signale", "num", 5.0, (0, 10, 0.5)),
     ("vol_len", "Volumen-Basislänge", "num", 20, (2, 500, 1)),
@@ -461,17 +465,25 @@ def rz_run(ltf, htf, cfg, want_zones=False, sig_res=None):
                 if z.flip_req:
                     pend.append(z)
                 if z.e_sig:
-                    if pre_dir == 1:
-                        ev_buy = True
-                    else:
-                        ev_sell = True
-                    sig_recl[pre_dir] = bool(getattr(z, "sig_recl", False))
-                    sig_info[(i - n_pre, pre_dir)] = (z.sig_sc, sig_recl[pre_dir])
+                    rec_ = bool(z.sig_recl)
+                    ok_ = (p["trade_recl"] if rec_ else p["trade_rej"]) and (p["strong_min"] <= 0 or z.sig_sc >= p["strong_min"])
+                    if ok_:
+                        if pre_dir == 1:
+                            ev_buy = True
+                        else:
+                            ev_sell = True
+                        sig_info[(i - n_pre, pre_dir)] = (z.sig_sc, rec_)
                 if z.e_win:
                     if pre_dir == 1:
                         ev_hb = True
                     else:
                         ev_hs = True
+                    if p["trade_hold"]:
+                        if pre_dir == 1:
+                            ev_buy = True
+                        else:
+                            ev_sell = True
+                        sig_info.setdefault((i - n_pre, pre_dir), (0.0, "hold"))
         zones[:] = [z for z in zones if not z.dead]
         for o_ in pend:
             flip(o_, i, clk)
@@ -570,7 +582,7 @@ async def rz_chart_payload(symbol, cfg, tf):
         if dr is not None and not (alt and dr == last_sig):
             last_sig = dr
             sc, recl = r["sig_info"].get((i, 1 if dr == "long" else -1), (0.0, False))
-            markers.append({"time": ts[i] // 1000, "kind": dr, "price": c[i], "text": ("▲ " if dr == "long" else "▼ ") + ("SWEEP " if recl else "REJ ") + f"{sc:.1f}"})
+            markers.append({"time": ts[i] // 1000, "kind": dr, "price": c[i], "text": ("▲ " if dr == "long" else "▼ ") + ("HOLD" if recl == "hold" else ("SWEEP " if recl else "REJ ") + f"{sc:.1f}")})
         if r["hold_l"][i]:
             markers.append({"time": ts[i] // 1000, "kind": "hold_long", "price": l[i], "text": "◆"})
         if r["hold_s"][i]:
@@ -660,7 +672,7 @@ async def rz_step(symbol):
         sc, recl = cache["info"].get((i, 1 if tri == "long" else -1), (0.0, False))
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
         st["rz_target"] = cache["tgt"].get((i, 1 if tri == "long" else -1))
-        G.debug_log(f"🧩 [{symbol}] Recovery Zones: {'SWEEP RECLAIM' if recl else 'REJECTION'} {sc:.1f} an {'Demand' if tri == 'long' else 'Supply'}-Zone -> {tri.upper()}-Signal @ {px}"
+        G.debug_log(f"🧩 [{symbol}] Recovery Zones: {'BESTÄTIGTER HOLD' if recl == 'hold' else 'SWEEP RECLAIM' if recl else 'REJECTION'} {sc:.1f} an {'Demand' if tri == 'long' else 'Supply'}-Zone -> {tri.upper()}-Signal @ {px}"
                     + (f" (Gegenzone bei {round(st['rz_target'], 6)})" if st.get("rz_target") else " (keine Gegenzone in Sicht)"))
         await G._ea_signal(symbol, tri, False, False, px, None, "Kerzenschluss")
 
