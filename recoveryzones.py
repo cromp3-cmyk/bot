@@ -601,6 +601,7 @@ async def rz_chart_payload(symbol, cfg, tf):
 
 
 _RZ_CACHE = {}
+_AUTO = {"t": {}, "next": 0.0}
 
 
 def _rz_key(cfg):
@@ -614,7 +615,19 @@ async def rz_step(symbol):
     b = G.BOTS[symbol]
     st, cfg = b["state"], b["config"]
     now = time.time()
+    if cfg["bot_active"] and not st.get("session_started") and _b(cfg, "rz_autostart", "true"):
+        # Nach Deploy/Neustart selbst anlaufen - aber nacheinander (je Coin 20 s versetzt), damit nicht alle Coins gleichzeitig ihre ersten Kerzen holen (IP-Bann-Schutz)
+        t_go = _AUTO["t"].get(symbol)
+        if t_go is None:
+            t_go = _AUTO["t"][symbol] = max(now, _AUTO["next"]) + 5
+            _AUTO["next"] = t_go + 20
+            G.debug_log(f"🔁 [{symbol}] Recovery Zones startet nach dem Deploy selbst in {int(t_go - now)} s")
+        if now >= t_go:
+            st["session_started"] = True
+            G.debug_log(f"▶️ [{symbol}] Recovery Zones nach Deploy/Neustart automatisch gestartet")
     if not cfg["bot_active"] or not st.get("session_started"):
+        if cfg["bot_active"] is False:
+            _AUTO["t"].pop(symbol, None)
         if now - st.get("rz_hb", 0.0) > 300:
             st["rz_hb"] = now
             why = "Bot nicht gestartet (bot_active aus)" if not cfg["bot_active"] else "nach Neustart/Deploy noch nicht per Start-Knopf gestartet (session_started fehlt)"
