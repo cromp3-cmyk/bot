@@ -1361,9 +1361,11 @@ def _ea_cfg(cfg):
     if cfg.get("entry_mode") == "recovery_zones":      # Strong Recovery Zones: Signal bei Kerzenschluss, Gegensignal wechselt, SL/TP in $ (rz_*)
         c = dict(cfg)
         c.update({
-            "ea_resolution": cfg.get("rz_resolution", "5m"), "ea_alternate": cfg.get("rz_alternate", "false"), "ea_sl_usd": cfg.get("rz_sl_usd", 0), "ea_tp_usd": cfg.get("rz_tp_usd", 0),
+            "ea_resolution": cfg.get("rz_resolution", "5m"), "ea_alternate": cfg.get("rz_alternate", "false"), "ea_sl_usd": cfg.get("rz_sl_usd", 0),
+            "ea_tp_usd": 0 if str(cfg.get("rz_zone_tp", "true")).lower() in ("1", "true", "yes", "on") else cfg.get("rz_tp_usd", 0),
+            "ea_tp1_pct": cfg.get("rz_tp1_pct", 50), "ea_be_plus_usd_rz": cfg.get("rz_be_plus_usd", 0),
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_mode": "flip", "ea_direction": "both", "ea_exit_deg": 0,
-            "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_deg": 0, "ea_be_half": "false", "ea_be_after_tp1": "true", "ea_tp_mode": "single",
+            "ea_be_trigger_usd": 0, "ea_be_plus_usd": cfg.get("rz_be_plus_usd", 0), "ea_be_deg": 0, "ea_be_half": "false", "ea_be_after_tp1": "true", "ea_tp_mode": "single",
         })
         return c
     if cfg.get("entry_mode") != "hoss_kombi":
@@ -1648,6 +1650,15 @@ def _ea_set_levels(st, cfg, target, price):
     p = _ea_params(cfg)
     st["ea_sl_price"], st["ea_tp_price"] = _gb_levels(target, entry, size, p)
     lad = _gb_ladder(target, entry, size, p)
+    if cfg.get("entry_mode") == "recovery_zones":
+        from recoveryzones import rz_ladder, rz_zone_tp_on, rp_tp1
+        if rz_zone_tp_on(cfg):
+            lad = rz_ladder(target, entry, st.get("rz_target"), rp_tp1(cfg))
+            st["ea_tp_price"] = None
+            if lad:
+                debug_log("🎯 Recovery Zones TP: TP1 " + str(round(lad[0][0], 6)) + f" ({lad[0][1]:g}%, halber Weg zur Gegenzone), TP2 " + str(round(lad[1][0], 6)) + " (Rand der Gegenzone) - SL auf Einstieg nach TP1")
+            else:
+                debug_log("🎯 Recovery Zones: keine Gegenzone in Sicht - kein TP (Ausstieg über SL oder Gegensignal)")
     if p["hk"]:
         from hosskombi import hk_ladder, hk_params, hk_band_sl
         if hk_params(cfg)["sl_mode"] == "band":

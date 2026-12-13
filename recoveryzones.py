@@ -103,7 +103,7 @@ def _clamp01(x):
 
 class _Z:
     __slots__ = ("dir", "top", "bot", "born", "last_act", "vol_str", "dep_f", "tests", "wins", "stalls", "sw_wins", "merges", "phase", "armed",
-                 "t_start", "t_ext", "swept", "sig_on", "score", "breaker", "flip_req", "brk_disp", "dead", "e_sig", "e_win", "sig_sc", "e_start")
+                 "t_start", "t_ext", "swept", "sig_on", "score", "breaker", "flip_req", "brk_disp", "dead", "e_sig", "e_win", "sig_sc", "e_start", "sig_recl")
 
     def __init__(self, d, top, bot, born):
         self.dir, self.top, self.bot, self.born, self.last_act = d, top, bot, born, born
@@ -113,6 +113,7 @@ class _Z:
         self.t_start = 0
         self.t_ext = None
         self.score = self.sig_sc = self.brk_disp = 0.0
+        self.sig_recl = False
 
 
 def _rma(src, n):
@@ -211,50 +212,97 @@ def _pivots(h, l, left, right):
     return ph, pl
 
 
-def rz_run(o, h, l, c, v, cfg, want_zones=False):
-    """Geht alle Kerzen durch. -> dict: buy/sell (Signal auf Kerzenschluss), hold_l/hold_s (bestaetigte Holds = Diamanten), sig_info (Score je Signal),
-    zones (Zonen der letzten Kerze, nur wenn want_zones), hist (alle Zonen mit Anfang/Ende fuer den Chart, nur wenn want_zones)."""
+def _tf_ms(res):
+    from greenblock import _res_seconds
+    return int(_res_seconds(res)) * 1000
+
+
+def rz_zone_tf(cfg, sig_res):
+    """Zonen-Zeitrahmen (rz_zone_resolution). 'same' oder kleiner/gleich dem Signal-Zeitrahmen -> derselbe Zeitrahmen wie die Signale (None)."""
+    z = str(cfg.get("rz_zone_resolution", "same"))
+    if z in ("same", "", sig_res):
+        return None
+    try:
+        if _tf_ms(z) <= _tf_ms(sig_res):
+            return None
+    except Exception:
+        return None
+    return z
+
+
+def rz_run(ltf, htf, cfg, want_zones=False, sig_res=None):
+    """Geht alle Kerzen durch. ltf = (ts,o,h,l,c,v) des SIGNAL-Zeitrahmens, htf = Kerzen des ZONEN-Zeitrahmens (oder None = gleicher Zeitrahmen).
+    Die Zonen entstehen aus den Pivots der htf-Kerzen (beim Schluss der htf-Kerze); getestet/gesweept/gebrochen werden sie von den ltf-Kerzen.
+    Zeitangaben der Zonen (Test-Fenster, Lebensdauer, Verfall) zaehlen in htf-Kerzen. Vor dem ersten ltf-Bar laeuft die Zonen-Logik auf den htf-Kerzen,
+    damit alte Zonen ihren Zustand haben. -> dict mit buy/sell/hold_l/hold_s (je ltf-Kerze), sig_info, tgt (Gegenzone je Signal), zones/hist (fuer den Chart)."""
     p = rz_params(cfg)
+    lts, lo, lh, ll, lc, lv = ltf
+    nl = len(lc)
+    if htf is None:
+        htf = ltf
+        ms_l = ms_h = None
+    hts, ho, hh, hl, hc, hv = htf
+    nh = len(hc)
+    if htf is ltf:
+        ms_h = None
+    # Kerzenlaenge ableiten (aus den Zeitstempeln, sonst aus der Konfiguration)
+    ms_l = (lts[1] - lts[0]) if nl > 1 else 60000
+    ms_h = (hts[1] - hts[0]) if nh > 1 else ms_l
+    same = htf is ltf
+    # Vorlauf: htf-Kerzen, die schon geschlossen waren, bevor die ltf-Kerzen anfangen
+    t0 = lts[0]
+    n_pre = 0 if same else sum(1 for k in range(nh) if hts[k] + ms_h <= t0)
+    pre = list(range(n_pre))
+    o = ho[:n_pre] + lo
+    h = hh[:n_pre] + lh
+    l = hl[:n_pre] + ll
+    c = hc[:n_pre] + lc
+    v = hv[:n_pre] + lv
+    tc = [hts[k] + ms_h for k in pre] + [lts[k] + ms_l for k in range(nl)]       # Schlusszeit jeder Schritt-Kerze
     n = len(c)
-    S = _series(o, h, l, c, v, p)
-    atr = S["atr"]
-    ph, pl = _pivots(h, l, p["left"], p["right"])
+    Sh = _series(ho, hh, hl, hc, hv, p)
+    Ss = Sh if same else _series(o, h, l, c, v, p)
+    ph, pl = _pivots(hh, hl, p["left"], p["right"])
     left, right = p["left"], p["right"]
     flow_win = left + right + 1
     rc_mul = 1.0 if p["reclaim"] == "near" else 0.5 if p["reclaim"] == "mid" else 0.0
     sup_on, res_on = p["side"] != "supply", p["side"] != "demand"
-    zones, buy, sell = [], [False] * n, [False] * n
-    hold_l, hold_s = [False] * n, [False] * n
-    sig_info = {}
-    hist = []                                             # (zone, start_i, end_i|None) fuer die Chart-Boxen
+    base_close = hts[0] + ms_h
+    zones = []
+    buy, sell = [False] * nl, [False] * nl
+    hold_l, hold_s = [False] * nl, [False] * nl
+    sig_info, tgt = {}, {}
     z_hist = {}
+    st = {"a": Sh["atr"][0], "clk": 0.0}
+    atr_h = Sh["atr"]
 
-    def score_of(z, i):
+    def score_of(z, clk):
         d_f = (z.wins + 1.2) / (z.tests + 2.0)
         s_f = min((z.sw_wins + z.merges) / p["sweep_norm"], 1.0)
         w_sum = p["w_vol"] + p["w_dep"] + p["w_def"] + p["w_swp"]
         raw = (p["w_vol"] * z.vol_str + p["w_dep"] * z.dep_f + p["w_def"] * d_f + p["w_swp"] * s_f) / w_sum if w_sum > 0 else 0.0
-        idle = float(i - z.last_act)
+        idle = clk - z.last_act
         dec = max(1.0 - (1.0 - p["decay_floor"]) * min(idle / p["decay_bars"], 1.0), p["decay_floor"]) if p["decay_on"] else 1.0
         return min(max(raw * 10.0 * dec, 0.0), 10.0)
 
-    def wsum(arr, i, k):
-        return arr[i + 1] - arr[max(0, i + 1 - k)]
+    def wsum(arr, j, k):
+        return arr[j + 1] - arr[max(0, j + 1 - k)]
 
-    def spawn(d, lvl, i):
-        a = atr[i]
+    def spawn(d, lvl, j):
+        a = atr_h[j]
+        clk = st["clk"]
         if p["height_mode"] == "atr":
             zt, zb = lvl + p["height_atr"] * a / 2.0, lvl - p["height_atr"] * a / 2.0
         else:
-            win_v = wsum(S["cv"], i, flow_win)
-            lo_vw = wsum(S["clo"], i, flow_win) / win_v if win_v > 0 else wsum(S["clo_p"], i, flow_win) / min(flow_win, i + 1)
-            hi_vw = wsum(S["chi"], i, flow_win) / win_v if win_v > 0 else wsum(S["chi_p"], i, flow_win) / min(flow_win, i + 1)
+            win_v = wsum(Sh["cv"], j, flow_win)
+            lo_vw = wsum(Sh["clo"], j, flow_win) / win_v if win_v > 0 else wsum(Sh["clo_p"], j, flow_win) / min(flow_win, j + 1)
+            hi_vw = wsum(Sh["chi"], j, flow_win) / win_v if win_v > 0 else wsum(Sh["chi_p"], j, flow_win) / min(flow_win, j + 1)
             raw = (lo_vw - lvl) if d == 1 else (lvl - hi_vw)
             hgt = min(max(raw, p["min_h"] * a), p["max_h"] * a)
             zt, zb = (lvl + hgt, lvl) if d == 1 else (lvl, lvl - hgt)
-        vh = S["vol_hi"][i - right] if i - right >= 0 else None
+        vh = Sh["vol_hi"][j - right] if j - right >= 0 else None
         has_vol = vh is not None and vh > 0
-        pv_str = _clamp01(S["pv_rank"][max(i - max(right - 1, 0), 0)] / 100.0) if has_vol else 0.5
+        pv_str = _clamp01(Sh["pv_rank"][max(j - max(right - 1, 0), 0)] / 100.0) if has_vol else 0.5
         vol_ok = (not has_vol) or pv_str * 100.0 >= p["min_vol"]
         z_mid = (zt + zb) / 2.0
         hit, hit_d = -1, None
@@ -266,56 +314,57 @@ def rz_run(o, h, l, c, v, cfg, want_zones=False):
             zm = zones[hit]
             if zm.dir == d:
                 zm.merges += 1
-                zm.last_act = i
+                zm.last_act = clk
                 zm.vol_str = max(zm.vol_str, pv_str)
         if vol_ok and hit < 0:
-            db, ds = wsum(S["cb"], i, right), wsum(S["cs"], i, right)
+            db, ds = wsum(Sh["cb"], j, right), wsum(Sh["cs"], j, right)
             tot = db + ds
             shr = ((db if d == 1 else ds) / tot) if tot > 0 else 0.5
-            disp = max(((c[i] - zt) / a) if d == 1 else ((zb - c[i]) / a), 0.0)
-            zn = _Z(d, zt, zb, i - right)
+            disp = max(((hc[j] - zt) / a) if d == 1 else ((zb - hc[j]) / a), 0.0)
+            zn = _Z(d, zt, zb, float(j - right))
+            zn.last_act = float(j - right)
             zn.vol_str = pv_str
             zn.dep_f = 0.6 * _clamp01(disp / 1.0) + 0.4 * _clamp01(0.5 + (shr - 0.5) * 2.0)
             zones.append(zn)
-            z_hist[id(zn)] = [zn, i - right, None]
+            z_hist[id(zn)] = [zn, hts[max(j - right, 0)], None]
             return True
         return False
 
-    def retire(z, i):
+    def retire(z, t_ms):
         z.dead = True
         h_ = z_hist.get(id(z))
         if h_ and h_[2] is None:
-            h_[2] = i
+            h_[2] = t_ms
 
-    def sig_score(z, i, wick_fr, far):
-        d, a = z.dir, atr[i]
+    def sig_score(z, i, clk, wick_fr, far):
+        d, a = z.dir, st["a"]
         s_d = _clamp01(((far - z.t_ext) * d) / a / p["depth_ref"]) if z.swept else 0.0
         s_w = _clamp01(wick_fr)
-        vb = S["vol_base"][i]
+        vb = Ss["vol_base"][i]
         vs = (v[i] / vb) if (vb and vb > 0) else 1.0
         s_v = _clamp01((vs - 1.0) / max(p["vol_ref"] - 1.0, 0.1))
         s_b = _clamp01(z.score / 10.0)
         s_dp = _clamp01(((c[i] - far) * d) / a / p["disp_ref"])
-        s_sp = _clamp01(1.0 - (i - z.t_start) / float(p["test_win"]))
+        s_sp = _clamp01(1.0 - (clk - z.t_start) / float(p["test_win"]))
         ws = p["tw_depth"] + p["tw_wick"] + p["tw_vol"] + p["tw_base"] + p["tw_disp"] + p["tw_speed"]
         raw = (p["tw_depth"] * s_d + p["tw_wick"] * s_w + p["tw_vol"] * s_v + p["tw_base"] * s_b + p["tw_disp"] * s_dp + p["tw_speed"] * s_sp) / ws if ws > 0 else 0.0
         return min(max(raw * 10.0, 0.0), 10.0)
 
-    def step(z, i):
+    def step(z, i, clk):
         z.e_sig = z.e_win = z.e_start = False
-        d, a = z.dir, atr[i]
+        d, a = z.dir, st["a"]
         near = z.top if d == 1 else z.bot
         far = z.bot if d == 1 else z.top
         probe = l[i] if d == 1 else h[i]
         if z.phase == 2:
             reentry = (near - probe) * d >= 0
-            if reentry or i - z.last_act >= p["test_win"]:
+            if reentry or clk - z.last_act >= p["test_win"]:
                 z.phase, z.armed = 0, True
         if z.phase == 0:
             if not z.armed and ((probe - near) * d > 0 or (far - c[i]) * d > p["break_tol"] * a):
                 z.armed = True
             if z.armed and (near - probe) * d >= 0:
-                z.phase, z.t_start, z.t_ext, z.swept, z.sig_on, z.e_start, z.last_act = 1, i, probe, False, False, True, i
+                z.phase, z.t_start, z.t_ext, z.swept, z.sig_on, z.e_start, z.last_act = 1, clk, probe, False, False, True, clk
         if z.phase == 1:
             z.t_ext = min(z.t_ext, l[i]) if d == 1 else max(z.t_ext, h[i])
             if not z.swept and (far - probe) * d > p["sweep_atr"] * a:
@@ -323,10 +372,10 @@ def rz_run(o, h, l, c, v, cfg, want_zones=False):
             if (far - c[i]) * d > p["break_tol"] * a:
                 z.tests += 1
                 z.sig_on = False
-                z.last_act = i
+                z.last_act = clk
                 z.brk_disp = (far - c[i]) * d / a
                 z.flip_req = p["flip"] and not z.breaker
-                retire(z, i)
+                retire(z, tc[i])
             else:
                 if (not z.sig_on) and z.score >= p["sig_zone_min"]:
                     rng_b = max(h[i] - l[i], 1e-9 * c[i])
@@ -335,70 +384,80 @@ def rz_run(o, h, l, c, v, cfg, want_zones=False):
                     is_recl = z.swept and (c[i] - rcl) * d > 0
                     is_rej = (not z.swept) and (near - probe) * d >= 0 and (c[i] - near) * d > 0 and wick_fr >= p["wick_min"]
                     if p["rsi_on"]:
-                        r_ok = (S["rsi_lo"][i] is not None and S["rsi_lo"][i] <= p["rsi_os"]) if d == 1 else (S["rsi_hi"][i] is not None and S["rsi_hi"][i] >= p["rsi_ob"])
+                        r_ok = (Ss["rsi_lo"][i] is not None and Ss["rsi_lo"][i] <= p["rsi_os"]) if d == 1 else (Ss["rsi_hi"][i] is not None and Ss["rsi_hi"][i] >= p["rsi_ob"])
                     else:
                         r_ok = True
                     if (is_recl or is_rej) and r_ok:
-                        sc = sig_score(z, i, wick_fr, far)
+                        sc = sig_score(z, i, clk, wick_fr, far)
                         if sc >= p["sig_min"]:
-                            z.sig_on, z.sig_sc, z.e_sig, z.last_act = True, sc, True, i
-                            sig_info[(i, d)] = (sc, is_recl)
+                            z.sig_on, z.sig_sc, z.e_sig, z.last_act = True, sc, True, clk
+                            z.sig_recl = is_recl
                 if (c[i] - near) * d >= p["rec_atr"] * a:
                     z.tests += 1
                     z.wins += 1
                     if z.swept:
                         z.sw_wins += 1
                     z.sig_on = False
-                    z.phase, z.e_win, z.last_act = 2, True, i
-                elif i - z.t_start >= p["test_win"]:
+                    z.phase, z.e_win, z.last_act = 2, True, clk
+                elif clk - z.t_start >= p["test_win"]:
                     z.tests += 1
                     z.stalls += 1
                     z.sig_on = False
                     z.phase, z.armed = 0, False
 
-    def expire(z, i):
+    def expire(z, t_ms):
         if z.phase == 1:
             z.tests += 1
             z.stalls += 1
             z.sig_on = False
-        retire(z, i)
+        retire(z, t_ms)
 
-    def flip(o_, i):
+    def flip(o_, i, clk):
         o_mid = (o_.top + o_.bot) / 2.0
         hit, hit_d = -1, None
         for k, z in enumerate(zones):
             dz = abs((z.top + z.bot) / 2.0 - o_mid)
-            if not z.dead and dz < p["merge_atr"] * atr[i] and (hit_d is None or dz < hit_d):
+            if not z.dead and dz < p["merge_atr"] * st["a"] and (hit_d is None or dz < hit_d):
                 hit, hit_d = k, dz
         if hit >= 0:
             zm = zones[hit]
             if zm.dir == -o_.dir:
                 zm.merges += 1
-                zm.last_act = i
+                zm.last_act = clk
         else:
-            zn = _Z(-o_.dir, o_.top, o_.bot, i)
+            zn = _Z(-o_.dir, o_.top, o_.bot, clk)
             zn.breaker, zn.vol_str, zn.dep_f = True, o_.vol_str, _clamp01(o_.brk_disp / 1.0)
             zones.append(zn)
-            z_hist[id(zn)] = [zn, i, None]
+            z_hist[id(zn)] = [zn, tc[i], None]
 
     warm = rz_warm(p)
+    sig_warm = max(p["vol_len"], p["rsi_len"] + p["rsi_win"]) + 5
+    jp = 0
     for i in range(n):
-        if pl[i] is not None and sup_on:
-            spawn(1, pl[i], i)
-        if ph[i] is not None and res_on:
-            spawn(-1, ph[i], i)
+        clk = (tc[i] - base_close) / float(ms_h)
+        st["clk"] = clk
+        while jp < nh and hts[jp] + ms_h <= tc[i]:       # htf-Kerzen, die jetzt geschlossen sind: neue Zonen aus ihren Pivots
+            st["clk"] = float(jp)
+            if pl[jp] is not None and sup_on:
+                spawn(1, pl[jp], jp)
+            if ph[jp] is not None and res_on:
+                spawn(-1, ph[jp], jp)
+            jp += 1
+        st["clk"] = clk
+        st["a"] = atr_h[jp - 1] if jp > 0 else atr_h[0]
         pend = []
         ev_buy = ev_sell = ev_hb = ev_hs = False
+        sig_recl = {1: False, -1: False}
         for z in zones:
             if z.dead:
                 continue
-            if i - z.born >= p["max_life"]:
-                expire(z, i)
+            if clk - z.born >= p["max_life"]:
+                expire(z, tc[i])
             else:
                 pre_dir = z.dir
-                step(z, i)
+                step(z, i, clk)
                 if not z.dead:
-                    z.score = score_of(z, i)
+                    z.score = score_of(z, clk)
                 if z.flip_req:
                     pend.append(z)
                 if z.e_sig:
@@ -406,6 +465,8 @@ def rz_run(o, h, l, c, v, cfg, want_zones=False):
                         ev_buy = True
                     else:
                         ev_sell = True
+                    sig_recl[pre_dir] = bool(getattr(z, "sig_recl", False))
+                    sig_info[(i - n_pre, pre_dir)] = (z.sig_sc, sig_recl[pre_dir])
                 if z.e_win:
                     if pre_dir == 1:
                         ev_hb = True
@@ -413,11 +474,11 @@ def rz_run(o, h, l, c, v, cfg, want_zones=False):
                         ev_hs = True
         zones[:] = [z for z in zones if not z.dead]
         for o_ in pend:
-            flip(o_, i)
+            flip(o_, i, clk)
             o_.flip_req = False
         for z in zones:
-            if z.breaker and z.born == i:
-                z.score = score_of(z, i)
+            if z.breaker and z.born == clk:
+                z.score = score_of(z, clk)
         while len(zones) > p["max_zones"]:
             wi, wk = 0, None
             for k, zc in enumerate(zones):
@@ -425,39 +486,83 @@ def rz_run(o, h, l, c, v, cfg, want_zones=False):
                 if wk is None or key < wk:
                     wk, wi = key, k
             zz = zones.pop(wi)
-            expire(zz, i)
-        if i >= warm:
-            buy[i], sell[i] = ev_buy, ev_sell
-            hold_l[i], hold_s[i] = ev_hb, ev_hs
-    out = {"buy": buy, "sell": sell, "hold_l": hold_l, "hold_s": hold_s, "sig_info": sig_info, "params": p, "n_zones": len(zones)}
+            expire(zz, tc[i])
+        li = i - n_pre
+        if li >= 0 and li >= (0 if same else sig_warm) and clk >= warm:
+            buy[li], sell[li] = ev_buy, ev_sell
+            hold_l[li], hold_s[li] = ev_hb, ev_hs
+            if ev_buy and not ev_sell:       # naechste Gegenzone (Supply ueber dem Kurs): ihr naher Rand ist das Ziel
+                cand = [z.bot for z in zones if z.dir == -1 and z.bot > c[i]]
+                if cand:
+                    tgt[(li, 1)] = min(cand)
+            if ev_sell and not ev_buy:
+                cand = [z.top for z in zones if z.dir == 1 and z.top < c[i]]
+                if cand:
+                    tgt[(li, -1)] = max(cand)
+        elif li >= 0:
+            sig_info.pop((li, 1), None)
+            sig_info.pop((li, -1), None)
+    out = {"buy": buy, "sell": sell, "hold_l": hold_l, "hold_s": hold_s, "sig_info": sig_info, "tgt": tgt, "params": p, "n_zones": len(zones)}
     if want_zones:
         out["zones"] = [(z.dir, z.bot, z.top, z.score, z.born, z.phase, z.breaker) for z in zones]
-        out["hist"] = [(zz.dir, zz.bot, zz.top, st_, en_, zz.breaker) for zz, st_, en_ in z_hist.values()]
+        out["hist"] = [(zz.dir, zz.bot, zz.top, st_ms, en_ms, zz.breaker) for zz, st_ms, en_ms in z_hist.values()]
     return out
 
 
-def rz_signals(o, h, l, c, v, cfg):
-    r = rz_run(o, h, l, c, v, cfg)
-    return r["buy"], r["sell"], r
+def rz_ladder(direction, entry, target, tp1_pct):
+    """TP1 = halber Weg vom Einstieg zum nahen Rand der Gegenzone (Teilverkauf), TP2 = der Rand der Gegenzone (Berührung reicht, schließt den Rest)."""
+    if target is None:
+        return []
+    long_ = direction == "long"
+    if (long_ and target <= entry) or ((not long_) and target >= entry):
+        return []
+    tp1 = entry + (target - entry) / 2.0
+    return [[tp1, max(1.0, min(100.0, float(tp1_pct)))], [target, 100.0]]
+
+
+def rz_zone_tp_on(cfg):
+    return _b(cfg, "rz_zone_tp", "true")
 
 
 # ============================================================================
 # Datenabruf (Binance, mit Volumen) - gleiche Funktionen wie Hoss Kombi
 # ============================================================================
-async def rz_chart_payload(symbol, cfg, tf):
-    """Chart: Kerzen, Signale (▲/▼ mit Signal-Score), bestaetigte Holds als ◆ und die Zonen als Boxen."""
+async def _rz_fetch(symbol, cfg, sig_res, n_sig, span_candles=None, need_zone=None):
+    """Holt Signal-Kerzen (n_sig) und - falls ein Zonen-Zeitrahmen gewaehlt ist - Zonen-Kerzen, die den gleichen Zeitraum plus Vorlauf abdecken.
+    -> (ltf, htf|None, zone_res|None); die jeweils letzte (laufende) Kerze ist schon entfernt."""
     from greenblock import _res_seconds
     from hosskombi import hk_fetch_vol
+    mt = cfg.get("binance_market_type", "spot")
+    rp = rz_params(cfg)
+    zres = rz_zone_tf(cfg, sig_res)
+    res_s = _res_seconds(sig_res)
+    lv = await hk_fetch_vol(symbol, sig_res, n_sig, res_s, mt)
+    if not lv:
+        return None
+    ltf = tuple(list(x)[:-1] for x in lv)
+    if zres is None:
+        return ltf, None, None
+    zs = _res_seconds(zres)
+    need = int(n_sig * res_s / zs) + (need_zone if need_zone is not None else rz_need(rp)) + 5
+    hv = await hk_fetch_vol(symbol, zres, min(need, 100_000), zs, mt)
+    if not hv:
+        return None
+    return ltf, tuple(list(x)[:-1] for x in hv), zres
+
+
+async def rz_chart_payload(symbol, cfg, tf):
+    """Chart: Kerzen, Signale (▲/▼ mit Signal-Score), bestaetigte Holds als ◆ und die Zonen als Boxen."""
     import asyncio
     p = rz_params(cfg)
-    res_s = _res_seconds(tf)
-    d = await hk_fetch_vol(symbol, tf, 1000, res_s, cfg.get("binance_market_type", "spot"))
-    if not d or len(d[4]) < rz_warm(p) + 5:
+    got = await _rz_fetch(symbol, cfg, tf, 1000)
+    if not got:
         return None
-    ts, o, h, l, c, v = d
-    m = len(c) - 1                                         # die letzte ist die laufende Kerze
-    oc, hc, lc, cc, vc = o[:m], h[:m], l[:m], c[:m], v[:m]
-    r = await asyncio.to_thread(rz_run, oc, hc, lc, cc, vc, cfg, True)
+    ltf, htf, zres = got
+    ts, o, h, l, c, v = ltf
+    if len(c) < rz_warm(p) + 5:
+        return None
+    m = len(c)
+    r = await asyncio.to_thread(rz_run, ltf, htf, cfg, True)
     alt = str(cfg.get("rz_alternate", "false")).lower() in ("1", "true", "yes", "on")
     markers, last_sig = [], None
     for i in range(m):
@@ -470,19 +575,17 @@ async def rz_chart_payload(symbol, cfg, tf):
             markers.append({"time": ts[i] // 1000, "kind": "hold_long", "price": l[i], "text": "◆"})
         if r["hold_s"][i]:
             markers.append({"time": ts[i] // 1000, "kind": "hold_short", "price": h[i], "text": "◆"})
-    t0 = ts[max(0, m - 1000)] // 1000
-    t_end = ts[m - 1] // 1000
+    t0, t_end = ts[0] // 1000, ts[-1] // 1000
     boxes = []
-    for dr_, bot, top, st_, en_, brk in r["hist"]:
-        t1 = ts[max(0, min(st_, m - 1))] // 1000
-        t2 = ts[min(en_ if en_ is not None else m - 1, m - 1)] // 1000
-        if t2 < t0:
+    for dr_, bot, top, st_ms, en_ms, brk in r["hist"]:
+        t1 = max(st_ms // 1000, t0)
+        t2 = min((en_ms // 1000) if en_ms is not None else t_end, t_end)
+        if t2 <= t0 or t1 >= t_end:
             continue
-        boxes.append({"kind": "long" if dr_ == 1 else "short", "bottom": bot, "top": top, "t1": max(t1, t0), "t2": t2, "state": "open" if en_ is None else "closed", "armed": en_ is None})
-    off = max(0, len(c) - 1000)
-    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, len(c))]
-    return {"candles": candles, "wt1": [], "wt2": [], "markers": sorted([mk for mk in markers if mk["time"] >= candles[0]["time"]], key=lambda x: x["time"]),
-            "levels": [], "boxes": boxes[-80:], "gb_lines": [], "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": len(c)}
+        boxes.append({"kind": "long" if dr_ == 1 else "short", "bottom": bot, "top": top, "t1": t1, "t2": t2, "state": "open" if en_ms is None else "closed", "armed": en_ms is None})
+    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(m)]
+    return {"candles": candles, "wt1": [], "wt2": [], "markers": sorted(markers, key=lambda x: x["time"]),
+            "levels": [], "boxes": boxes[-80:], "gb_lines": [], "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": m}
 
 
 _RZ_CACHE = {}
@@ -493,10 +596,9 @@ def _rz_key(cfg):
 
 
 async def rz_step(symbol):
-    """Live (ca. jede Sekunde): SL/TP gegen den Live-Preis; bei jeder neuen geschlossenen Kerze werden die Zonen neu berechnet und das Signal ausgewertet."""
+    """Live (ca. jede Sekunde): SL/TP gegen den Live-Preis; bei jeder neuen geschlossenen Signal-Kerze werden die Zonen neu berechnet und das Signal ausgewertet."""
     import asyncio
     import greenblock as G
-    from hosskombi import hk_fetch_vol
     b = G.BOTS[symbol]
     st, cfg = b["state"], b["config"]
     now = time.time()
@@ -508,7 +610,6 @@ async def rz_step(symbol):
         st["rz_last_ts"] = None
         _RZ_CACHE.pop(symbol, None)
         return
-    p = G._ea_params(cfg)
     rp = rz_params(cfg)
     resolution = cfg.get("rz_resolution", "5m")
     if not G._ea_res_ok(resolution):
@@ -520,18 +621,22 @@ async def rz_step(symbol):
     last = st.get("rz_last_ts")
     cache = _RZ_CACHE.get(symbol)
     if cache is None or last is None or ((res_s <= 60 or (now % res_s) < 8) and now - st.get("rz_fetch_t", 0.0) >= 4):
-        data = await hk_fetch_vol(symbol, resolution, rz_need(rp) if res_s >= 60 else min(rz_need(rp), 1500), res_s, cfg.get("binance_market_type", "spot"))
+        zres = rz_zone_tf(cfg, resolution)
+        n_sig = min(rz_need(rp), 1500) if res_s < 60 or zres else rz_need(rp)
+        if zres:
+            n_sig = min(n_sig, max(rz_warm(rp) + 60, 400))
+        got = await _rz_fetch(symbol, cfg, resolution, n_sig)
         st["rz_fetch_t"] = now
-        if data and len(data[4]) > rz_warm(rp) + 3:
-            ts, o, h, l, c = (x[:-1] for x in data[:5])
-            v = list(data[5][:-1])
+        if got and len(got[0][4]) > rz_warm(rp) + 3:
+            ltf, htf, zres = got
+            ts, c = ltf[0], ltf[4]
             age = (now * 1000 - ts[-1]) / 1000
             plausible = price is None or not c[-1] or abs(c[-1] - price) / price * 100 <= 2.0
             if age <= 300 + res_s and plausible:
-                key = (ts[-1], _rz_key(cfg))
+                key = (ts[-1], htf[0][-1] if htf else 0, _rz_key(cfg))
                 if cache is None or cache.get("key") != key:
-                    r = await asyncio.to_thread(rz_run, o, h, l, c, v, cfg)
-                    cache = {"key": key, "ts": ts, "c": c, "buy": r["buy"], "sell": r["sell"], "info": r["sig_info"], "n_zones": r["n_zones"]}
+                    r = await asyncio.to_thread(rz_run, ltf, htf, cfg)
+                    cache = {"key": key, "ts": ts, "c": c, "buy": r["buy"], "sell": r["sell"], "info": r["sig_info"], "tgt": r["tgt"], "n_zones": r["n_zones"], "zres": zres}
                     _RZ_CACHE[symbol] = cache
     if cache is None:
         return
@@ -539,14 +644,14 @@ async def rz_step(symbol):
     if last is not None and ts[-1] <= last:
         if now - st.get("rz_hb", 0.0) > 300:
             st["rz_hb"] = now
-            G.debug_log(f"🟢 [{symbol}] Recovery Zones läuft ({resolution}): Position={st['position'] or 'flach'}, Preis={price}, {cache['n_zones']} Zonen")
+            G.debug_log(f"🟢 [{symbol}] Recovery Zones läuft ({resolution}{', Zonen aus ' + cache['zres'] if cache.get('zres') else ''}): Position={st['position'] or 'flach'}, Preis={price}, {cache['n_zones']} Zonen")
         return
     first = last is None
     new_idx = [len(ts) - 1] if first else [i for i in range(len(ts)) if ts[i] > last]
     st["rz_last_ts"] = ts[-1]
     if first:
         st["rz_hb"] = now
-        G.debug_log(f"🟢 [{symbol}] Recovery Zones gestartet ({resolution}): {cache['n_zones']} Zonen erkannt, wartet auf ein Sweep-Reclaim-/Rejection-Signal")
+        G.debug_log(f"🟢 [{symbol}] Recovery Zones gestartet ({resolution}{', Zonen aus ' + cache['zres'] if cache.get('zres') else ''}): {cache['n_zones']} Zonen erkannt, wartet auf ein Sweep-Reclaim-/Rejection-Signal")
         return
     for i in new_idx:
         tri = "long" if cache["buy"][i] else "short" if cache["sell"][i] else None
@@ -554,15 +659,16 @@ async def rz_step(symbol):
             continue
         sc, recl = cache["info"].get((i, 1 if tri == "long" else -1), (0.0, False))
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
-        G.debug_log(f"🧩 [{symbol}] Recovery Zones: {'SWEEP RECLAIM' if recl else 'REJECTION'} {sc:.1f} an {'Demand' if tri == 'long' else 'Supply'}-Zone -> {tri.upper()}-Signal @ {px}")
+        st["rz_target"] = cache["tgt"].get((i, 1 if tri == "long" else -1))
+        G.debug_log(f"🧩 [{symbol}] Recovery Zones: {'SWEEP RECLAIM' if recl else 'REJECTION'} {sc:.1f} an {'Demand' if tri == 'long' else 'Supply'}-Zone -> {tri.upper()}-Signal @ {px}"
+                    + (f" (Gegenzone bei {round(st['rz_target'], 6)})" if st.get("rz_target") else " (keine Gegenzone in Sicht)"))
         await G._ea_signal(symbol, tri, False, False, px, None, "Kerzenschluss")
 
 
 async def run_rz_backtest(symbol, cfg, days, exclude_top_n=1):
-    """Backtest: Signal auf Kerzenschluss, Einstieg zum Schlusskurs; SL/TP/Wechsel aus der gemeinsamen Engine."""
+    """Backtest: Signal auf Kerzenschluss, Einstieg zum Schlusskurs; TP1 halber Weg zur Gegenzone, TP2 Gegenzone; SL/Wechsel aus der gemeinsamen Engine."""
     import asyncio
     import greenblock as G
-    from hosskombi import hk_fetch_vol
     max_candles = G.BACKTEST_MAX_CANDLES.get("green_block", 100_000)
     resolution = cfg.get("rz_resolution", "5m")
     if not G._ea_res_ok(resolution):
@@ -575,29 +681,33 @@ async def run_rz_backtest(symbol, cfg, days, exclude_top_n=1):
     if res_s < 60 and want > 20000:
         want = 20000
         sec_txt = f"Bei Sekunden-Zeitrahmen ist der Backtest auf {want} Kerzen (≈ {want * res_s / 86400:.1f} Tage) begrenzt (Binance liefert nur 1-Sekunden-Kerzen, nur Spot). "
-    vd = await hk_fetch_vol(symbol, resolution, want, res_s, cfg.get("binance_market_type", "spot"))
-    if not vd:
+    got = await _rz_fetch(symbol, cfg, resolution, want)
+    if not got:
         return {"error": "Keine Kerzen mit Volumen erhalten (Recovery Zones braucht Volumen, Quelle: Binance)."}
-    short_txt = sec_txt + f"ACHTUNG: nur {len(vd[4]) - 1} von {want} gewünschten Kerzen erhalten. " if len(vd[4]) - 1 < want * 0.95 else ""
-    candles = tuple(x[:-1] for x in vd)
-    ts, o, h, l, c, v = candles
+    ltf, htf, zres = got
+    ts, o, h, l, c, v = ltf
+    short_txt = sec_txt + (f"ACHTUNG: nur {len(c)} von {want} gewünschten Kerzen erhalten. " if len(c) < want * 0.95 else "")
     if len(c) < rz_warm(rp) + 50:
         return {"error": "Zu wenig historische Kerzen für die Zonen erhalten."}
     n = len(c)
-    r = await asyncio.to_thread(rz_run, o, h, l, c, v, cfg)
+    r = await asyncio.to_thread(rz_run, ltf, htf, cfg)
     sig = (r["buy"], r["sell"], None, [False] * n, [False] * n, None, None)
-    trades, counts = await asyncio.to_thread(G._ea_simulate, candles, cfg, p, sig)
+    tp_on = rz_zone_tp_on(cfg)
+    lv_fn = (lambda direction, price, i: rz_ladder(direction, price, r["tgt"].get((i, 1 if direction == "long" else -1)), rp_tp1(cfg))) if tp_on else None
+    trades, counts = await asyncio.to_thread(G._ea_simulate, ltf, cfg, p, sig, None, lv_fn)
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
     n_sig = (sum(r["buy"]), sum(r["sell"]))
     n_hold = (sum(r["hold_l"]), sum(r["hold_s"]))
+    tp_txt = (f", TP1 = halber Weg zur Gegenzone ({rp_tp1(cfg):g} % Teilverkauf), danach SL auf Einstieg{' +' + format(p['be_plus'], 'g') + ' $' if p['be_plus'] > 0 else ''}, TP2 = Rand der Gegenzone (Berührung)" if tp_on
+              else (f", TP ${p['tp_usd']:g}" if p["tp_usd"] > 0 else ", kein TP"))
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1),
         "candles_processed": n, "candle_cap": max_candles, "cache_used": False,
-        "note": f"{short_txt}STRONG RECOVERY ZONES: Zonen aus Pivots (links {rp['left']}, rechts {rp['right']}, Seite: {rp['side']}), Signal = Sweep-Reclaim oder Rejection an einer Zone "
+        "note": f"{short_txt}STRONG RECOVERY ZONES: Zonen aus {'Pivots der ' + zres + '-Kerzen' if zres else 'Pivots'} (links {rp['left']}, rechts {rp['right']}, Seite: {rp['side']}), Signale auf {resolution}-Kerzen = Sweep-Reclaim oder Rejection an einer Zone "
                 f"(Zonen-Score ≥ {rp['sig_zone_min']:g}, Signal-Score ≥ {rp['sig_min']:g}, RSI-Filter {'an' if rp['rsi_on'] else 'aus'}). "
                 f"{n_sig[0]} Long-/{n_sig[1]} Short-Signale, {n_hold[0]}/{n_hold[1]} bestätigte Holds (◆). Einstieg zum Schlusskurs, Gegensignal wechselt die Richtung"
-                f"{', SL $' + format(p['sl_usd'], 'g') if p['sl_usd'] > 0 else ', kein SL'}{', TP $' + format(p['tp_usd'], 'g') if p['tp_usd'] > 0 else ', kein TP'}. "
+                f"{', SL $' + format(p['sl_usd'], 'g') if p['sl_usd'] > 0 else ', kein SL'}{tp_txt}. "
                 "SL/TP intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst). Pivot-Gleichstand und das Lookback-Limit des Pine (nur die letzten N Kerzen) sind nicht nachgebaut.",
         "signals_buy": counts["long"], "signals_sell": counts["short"],
         "stats": stats,
@@ -605,3 +715,7 @@ async def run_rz_backtest(symbol, cfg, days, exclude_top_n=1):
         "stats_short": G.summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
         "trades": trades,
     }
+
+
+def rp_tp1(cfg):
+    return max(1.0, min(100.0, _f(cfg, "rz_tp1_pct", 50)))
