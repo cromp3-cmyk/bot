@@ -147,14 +147,14 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
             else:
                 ext = hi if long_ else lo
                 if (long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"]):
-                    G._bt_close_trade(trades, d, e, lv["final"], pos["size"], i, pos["i"], "BK-TP", ts=ts)
+                    G._bt_close_trade(trades, d, e, (max(lv["final"], e) if long_ else min(lv["final"], e)), pos["size"], i, pos["i"], "BK-TP", ts=ts)   # lag der Kurs beim Einstieg schon jenseits des Ziels, wird zum Einstiegskurs (nicht schlechter) ausgefuehrt
                     pos = None
                 else:
                     while pos["stage"] < 3 and ((long_ and ext >= lv["tps"][pos["stage"]]) or (not long_ and ext <= lv["tps"][pos["stage"]])):
                         k = pos["stage"]
                         cs = min(pos["size"], pos["size0"] * bp["pcts"][k] / 100.0)
                         if cs > 0:
-                            G._bt_close_trade(trades, d, e, lv["tps"][k], cs, i, pos["i"], f"BK-TP{k + 1}", ts=ts)
+                            G._bt_close_trade(trades, d, e, (max(lv["tps"][k], e) if long_ else min(lv["tps"][k], e)), cs, i, pos["i"], f"BK-TP{k + 1}", ts=ts)
                             pos["size"] -= cs
                         pos["stage"] += 1
                     pos["sl"] = _sl_after(pos["stage"], e, lv)
