@@ -6,7 +6,7 @@ blockema.py - eigene Strategie "Block EMA Staffel" (entry_mode "block_ema", Conf
   * TP1/TP2/TP3 = A + (B-A) * 25/50/75 %, End-TP = B - sg*halfG (Unterkante von B bei Buy, Oberkante bei Sell).
   * SL zuerst A - sg*halfG, nach TP1 auf den Einstieg, nach TP2 auf TP1, nach TP3 auf TP2; End-TP schliesst alles.
   * Treffer-Modus: "ema" (die EMA beruehrt die Linie) oder "price" (Hoch/Tief bzw. Live-Kurs).
-Es werden KEINE Teilverkaeufe gemacht (wie im Pine): die TPs schieben nur den SL, der End-TP schliesst die ganze Position.
+Bei TP1/TP2/TP3 wird je ein Teil der Position verkauft (bk_tp1_pct.. in % der urspruenglichen Position) und der SL nachgezogen; der End-TP schliesst den Rest.
 """
 import asyncio
 import math
@@ -14,7 +14,7 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true",
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
 _BK_CACHE = {}
 _AUTO = {"t": {}, "next": 0.0}
@@ -46,6 +46,7 @@ def bk_params(cfg):
     }
     p = G._gb_params(gcfg)
     bp = {"yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
+          "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
           "hit": "price" if cfg.get("bk_hit_mode", "ema") == "price" else "ema", "a": 2.0 / (p["ema"] + 1)}
     return p, bp
 
@@ -103,7 +104,7 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
 
     def open_pos(d, price, i):
         lv = bk_levels(d, lines[i], bp) if lines[i] is not None else None
-        return {"dir": d, "entry": price, "size": margin * leverage / price, "i": i, "lv": lv, "stage": 0,
+        return {"dir": d, "entry": price, "size": margin * leverage / price, "size0": margin * leverage / price, "i": i, "lv": lv, "stage": 0,
                 "sl": lv["sl0"] if lv else None}
 
     for i in range(max(start_i, 1), n):
@@ -124,6 +125,11 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
                     pos = None
                 else:
                     while pos["stage"] < 3 and ((long_ and ext >= lv["tps"][pos["stage"]]) or (not long_ and ext <= lv["tps"][pos["stage"]])):
+                        k = pos["stage"]
+                        cs = min(pos["size"], pos["size0"] * bp["pcts"][k] / 100.0)
+                        if cs > 0:
+                            G._bt_close_trade(trades, d, e, lv["tps"][k], cs, i, pos["i"], f"BK-TP{k + 1}", ts=ts)
+                            pos["size"] -= cs
                         pos["stage"] += 1
                     pos["sl"] = _sl_after(pos["stage"], e, lv)
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
@@ -163,7 +169,7 @@ async def run_bk_backtest(symbol, cfg, days, exclude_top_n=1):
         "requested_days": days, "actual_days_covered": round(usable_days, 1),
         "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
         "note": f"Block EMA Staffel ({'gelb' if bp['yellow'] else 'grün'}, EMA {bp['ema']}, {'sofort' if bp['instant'] else 'Kerzenschluss'}); "
-                f"Treffer: {'EMA berührt die Linie' if bp['hit'] == 'ema' else 'Kurs (Hoch/Tief)'}; SL: Zone → Einstieg → TP1 → TP2, End-TP = nächste grüne Zone (kein Teilverkauf).",
+                f"Treffer: {'EMA berührt die Linie' if bp['hit'] == 'ema' else 'Kurs (Hoch/Tief)'}; SL: Zone → Einstieg → TP1 → TP2, End-TP = nächste grüne Zone. Teilverkauf bei TP1/TP2/TP3: {bp['pcts'][0]:g}/{bp['pcts'][1]:g}/{bp['pcts'][2]:g} % der Position, Rest am End-TP.",
         "signals_buy": sum(buy[warm:]), "signals_sell": sum(sell[warm:]),
         "stats": stats,
         "stats_long": G.summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
@@ -184,7 +190,7 @@ def _set_dash(st, pos, lv):
     st["ea_tp_price"] = None
 
 
-async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G):
+async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G, bp_pcts):
     lvs = st.get("bk_lv")
     pos_dir = st["position"]
     if not lvs or pos_dir is None or price is None or prev_ema is None:
@@ -211,6 +217,14 @@ async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G):
         return
     moved = False
     while lvs["stage"] < 3 and ((long_ and m >= lv["tps"][lvs["stage"]]) or (not long_ and m <= lv["tps"][lvs["stage"]])):
+        k = lvs["stage"]
+        pct = bp_pcts[k]
+        rem = lvs.get("rem", 100.0)
+        if pct > 0 and pct < rem - 0.01:
+            if not await G.execute_partial_exit(symbol, price, pct / rem, f"BK-TP{k + 1}"):
+                break
+            lvs["rem"] = rem - pct
+            G.debug_log(f"💰 [{symbol}] Block EMA TP{k + 1}: {pct:g} % der Position verkauft")
         lvs["stage"] += 1
         moved = True
         G.debug_log(f"📡 [{symbol}] Block EMA TP{lvs['stage']} erreicht ({round(lv['tps'][lvs['stage'] - 1], 6)}) - SL → {'Einstieg' if lvs['stage'] == 1 else 'TP' + str(lvs['stage'] - 1)}")
@@ -239,7 +253,7 @@ async def _bk_enter(symbol, tri, price, line, bp, G, how):
     if st["position"] is not None:
         entry = st.get("avg_entry_price") or price
         run_id = st.get("bk_run_id")
-        st["bk_lv"] = {"lv": lv, "entry": entry, "stage": 0, "sl": lv["sl0"], "run_id": run_id}
+        st["bk_lv"] = {"lv": lv, "entry": entry, "stage": 0, "sl": lv["sl0"], "run_id": run_id, "rem": 100.0}
         _set_dash(st, st["bk_lv"], lv)
         G.debug_log(f"🎯 [{symbol}] Block EMA: SL {round(lv['sl0'], 6)} | TP1 {round(lv['tps'][0], 6)} | TP2 {round(lv['tps'][1], 6)} | TP3 {round(lv['tps'][2], 6)} | End-TP {round(lv['final'], 6)}")
 
@@ -292,7 +306,7 @@ async def bk_step(symbol):
     run_id = ts[-1] + res_s * 1000                     # Kennung der laufenden Kerze
     st["bk_run_id"] = run_id
     if st["position"] is not None:
-        await _bk_exit_check(symbol, st, price, bp["a"], ema[-1], bp["hit"] == "ema", run_id, G)
+        await _bk_exit_check(symbol, st, price, bp["a"], ema[-1], bp["hit"] == "ema", run_id, G, bp["pcts"])
     elif st.get("bk_lv"):
         st["bk_lv"] = None
     if price is None:
@@ -326,3 +340,80 @@ async def bk_step(symbol):
     if now - st.get("bk_hb", 0.0) > 300:
         st["bk_hb"] = now
         G.debug_log(f"🟢 [{symbol}] Block EMA läuft ({resolution}): Position={st['position'] or 'flach'}, Preis={price}")
+
+
+# ============================================================================
+# CHART
+# ============================================================================
+def bk_plan_scan(h, l, c, ema, i0, d, lv, bp, nxt):
+    """Verlauf eines Trades ab Kerze i0 (fuer die Chart-Anzeige): -> (Endkerze, Ergebnistext, hoechste erreichte Stufe)."""
+    a, stage, long_ = bp["a"], 0, d == "long"
+    sl = lv["sl0"]
+    m = len(c)
+    for j in range(i0 + 1, m):
+        prev = ema[j - 1]
+        hi = a * h[j] + (1 - a) * prev if bp["hit"] == "ema" else h[j]
+        lo = a * l[j] + (1 - a) * prev if bp["hit"] == "ema" else l[j]
+        if (long_ and lo <= sl) or (not long_ and hi >= sl):
+            return j, ("SL" if stage == 0 else "BE" if stage == 1 else f"SL@TP{stage - 1}"), stage
+        ext = hi if long_ else lo
+        if (long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"]):
+            return j, "End-TP", 3
+        while stage < 3 and ((long_ and ext >= lv["tps"][stage]) or (not long_ and ext <= lv["tps"][stage])):
+            stage += 1
+        sl = _sl_after(stage, lv["entry"], lv)
+        if j >= nxt:
+            return j, "Gegensignal", stage
+    return m - 1, "läuft", stage
+
+
+async def bk_chart_payload(symbol, cfg, tf):
+    import greenblock as G
+    from hosskombi import hk_fetch_vol
+    p, bp = bk_params(cfg)
+    res_s = G._res_seconds(tf) if tf not in G.SUB_MINUTE_RESOLUTIONS else G.SUB_MINUTE_RESOLUTIONS[tf]
+    data = await hk_fetch_vol(symbol, tf, 1000, res_s, cfg.get("binance_market_type", "spot"))
+    if not data or len(data[4]) < G._gb_warm(p) + 5:
+        return None
+    ts, o, h, l, c = (list(x) for x in data[:5])
+    m = len(c)
+    ema = G._ema(c, bp["ema"])
+    buy, sell, px, lines = await asyncio.to_thread(bk_signals, h, l, c, p, bp)
+    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(m)]
+    warm = G._gb_warm(p)
+    sig = [i for i in range(warm, m) if (buy[i] != sell[i])]
+    markers, plans, last_dir = [], [], None
+    for k, i in enumerate(sig):
+        d = "long" if buy[i] else "short"
+        if d == last_dir:
+            continue
+        last_dir = d
+        entry = px[i] if (px is not None and px[i] is not None) else c[i]
+        markers.append({"time": ts[i] // 1000, "kind": d, "price": entry, "text": "BUY" if d == "long" else "SELL"})
+        lv = bk_levels(d, lines[i], bp) if lines[i] is not None else None
+        if not lv:
+            continue
+        lv["entry"] = entry
+        nxt = next((j for j in sig[k + 1:] if (buy[j] if d == "short" else sell[j])), m - 1)
+        end, res, stage = bk_plan_scan(h, l, c, ema, i, d, lv, bp, nxt)
+        plans.append({"t1": ts[i] // 1000, "t2": ts[end] // 1000, "entry": entry, "sl": lv["sl0"], "tp": lv["tps"][0], "tp2": lv["tps"][1],
+                      "tp3": lv["tps"][2], "tpf": lv["final"], "kind": d, "result": res})
+    # Zonen: gruene Bloecke (sowie gelbe, wenn gelb gewaehlt) rund um den aktuellen Kurs
+    boxes, last = [], c[-1]
+    t1, t2 = ts[0] // 1000, ts[-1] // 1000
+    for yellow in ((False, True) if bp["yellow"] else (False,)):
+        div = 100.0 if yellow else 10.0
+        unit = G._unit(last, bp["fine"], div)
+        half = 0.02 * unit * (bp["wy"] if yellow else bp["wg"])
+        lo_, hi_ = min(l), max(h)
+        k0 = math.floor(lo_ / unit) - 1
+        cnt = 0
+        for k in range(k0, int(hi_ / unit) + 2):
+            for off in (0.2, 0.8):
+                lvl = (k + off) * unit
+                if lo_ - unit <= lvl <= hi_ + unit and cnt < 40:
+                    boxes.append({"kind": "short" if yellow else "long", "state": "open", "armed": False, "t1": t1, "t2": t2, "top": lvl + half, "bottom": lvl - half})
+                    cnt += 1
+    return {"lb_trades": plans[-30:], "candles": candles, "wt1": [], "wt2": [], "markers": markers[-60:], "levels": [], "boxes": boxes[-80:],
+            "gb_lines": [{"key": "gb_ema", "label": f"EMA {bp['ema']}", "data": [{"time": ts[i] // 1000, "value": ema[i]} for i in range(m)]}],
+            "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": m}
