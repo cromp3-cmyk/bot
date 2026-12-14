@@ -14,7 +14,7 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_sl0_on": "true", "bk_skip_past": "false", "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_trigger": "ema", "bk_sl0_on": "true", "bk_skip_past": "false", "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
 # Boersen-Eroeffnungen (Ortszeit, Zeitzone): kein neuer Trade X Min. davor/danach. Sommer-/Winterzeit wird ueber die Zeitzone beruecksichtigt.
 BK_MARKETS = {"New York": ("America/New_York", 9, 30), "Asien (Tokio)": ("Asia/Tokyo", 9, 0), "Australien (Sydney)": ("Australia/Sydney", 10, 0), "London": ("Europe/London", 8, 0)}
@@ -47,12 +47,16 @@ def bk_params(cfg):
         "gb_fine_shift": int(_num(cfg, "bk_fine_shift", 0)), "gb_width": wy if yellow else wg,
         "gb_always_in": "off", "gb_exit_mode": "flip", "gb_direction_mode": "both", "gb_wf_on": False, "gb_invert": False,
     }
+    close_trig = cfg.get("bk_trigger", "ema") == "close"
+    if close_trig:                       # Kurs statt EMA: Kerzenschluss ueber/unter der Signallinie (EMA-Laenge 1 = Schlusskurs), nur bei Kerzenschluss
+        gcfg["gb_ema_len"] = 1
+        gcfg["gb_instant"] = False
     p = G._gb_params(gcfg)
     bp = {"yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
           "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
           "sl0": _flag(cfg, "bk_sl0_on"), "skip": _flag(cfg, "bk_skip_past", "false"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
           "nt": [m for m, k in BK_MARKETS_CFG if _flag(cfg, k)], "nt_b": max(0.0, _num(cfg, "bk_nt_before", 15)), "nt_a": max(0.0, _num(cfg, "bk_nt_after", 15)),
-          "hit": "price" if cfg.get("bk_hit_mode", "ema") == "price" else "ema", "a": 2.0 / (p["ema"] + 1)}
+          "hit": "price" if (close_trig or cfg.get("bk_hit_mode", "ema") == "price") else "ema", "a": 2.0 / (p["ema"] + 1), "close": close_trig}
     return p, bp
 
 
@@ -227,7 +231,7 @@ async def run_bk_backtest(symbol, cfg, days, exclude_top_n=1):
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round(usable_days, 1),
         "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
-        "note": f"Block EMA Staffel ({'gelb' if bp['yellow'] else 'grün'}, EMA {bp['ema']}, {'sofort' if bp['instant'] else 'Kerzenschluss'}); "
+        "note": f"Block EMA Staffel ({'gelb' if bp['yellow'] else 'grün'}, {'Kurs: Kerze schließt über/unter der Linie' if bp['close'] else 'EMA ' + str(bp['ema'])}, {'sofort' if bp['instant'] else 'Kerzenschluss'}); "
                 f"Treffer: {'EMA berührt die Linie' if bp['hit'] == 'ema' else 'Kurs (Hoch/Tief)'}; SL: Zone → Einstieg → TP1 → TP2, End-TP = nächste grüne Zone. Teilverkauf bei TP1/TP2/TP3: {bp['pcts'][0]:g}/{bp['pcts'][1]:g}/{bp['pcts'][2]:g} % der Position, Rest am End-TP." + skip_txt,
         "signals_buy": sum(buy[warm:]), "signals_sell": sum(sell[warm:]),
         "stats": stats,
@@ -499,5 +503,5 @@ async def bk_chart_payload(symbol, cfg, tf):
                     boxes.append({"kind": "short" if yellow else "long", "state": "open", "armed": False, "t1": t1, "t2": t2, "top": lvl + half, "bottom": lvl - half})
                     cnt += 1
     return {"lb_trades": plans[-30:], "candles": candles, "wt1": [], "wt2": [], "markers": sorted(markers, key=lambda x: x["time"])[-250:], "levels": [], "boxes": boxes[-80:],
-            "gb_lines": [{"key": "gb_ema", "label": f"EMA {bp['ema']}", "data": [{"time": ts[i] // 1000, "value": ema[i]} for i in range(m)]}],
+            "gb_lines": [] if bp["close"] else [{"key": "gb_ema", "label": f"EMA {bp['ema']}", "data": [{"time": ts[i] // 1000, "value": ema[i]} for i in range(m)]}],
             "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": m}
