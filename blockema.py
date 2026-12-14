@@ -381,25 +381,34 @@ async def bk_step(symbol):
 # CHART
 # ============================================================================
 def bk_plan_scan(h, l, c, ema, i0, d, lv, bp, nxt):
-    """Verlauf eines Trades ab Kerze i0 (fuer die Chart-Anzeige): -> (Endkerze, Ergebnistext, hoechste erreichte Stufe)."""
+    """Verlauf eines Trades ab Kerze i0 (fuer die Chart-Anzeige, gleiche Regeln wie der Backtest).
+    -> (Endkerze, Ergebnistext, Ereignisse [(Kerze, Text, Preis, 'tp'|'sl')])."""
     a, stage, long_ = bp["a"], 0, d == "long"
+    e = lv["entry"]
     sl = lv["sl0"]
+    ev = []
     m = len(c)
     for j in range(i0 + 1, m):
         prev = ema[j - 1]
         hi = a * h[j] + (1 - a) * prev if bp["hit"] == "ema" else h[j]
         lo = a * l[j] + (1 - a) * prev if bp["hit"] == "ema" else l[j]
         if sl is not None and ((long_ and lo <= sl) or (not long_ and hi >= sl)):
-            return j, ("SL" if stage == 0 else "BE" if stage == 1 else f"SL@TP{stage - 1}"), stage
+            txt = "SL" if stage == 0 else "BE" if stage == 1 else f"SL@TP{stage - 1}"
+            ev.append((j, txt, sl, "sl"))
+            return j, txt, ev
         ext = hi if long_ else lo
-        if (long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"]):
-            return j, "End-TP", 3
-        while stage < 3 and ((long_ and ext >= lv["tps"][stage]) or (not long_ and ext <= lv["tps"][stage])):
+        pok = (h[j] >= e) if long_ else (l[j] <= e)
+        if pok and ((long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"])):
+            ev.append((j, "End-TP", (max(lv["final"], e) if long_ else min(lv["final"], e)), "tp"))
+            return j, "End-TP", ev
+        while pok and stage < 3 and ((long_ and ext >= lv["tps"][stage]) or (not long_ and ext <= lv["tps"][stage])):
+            ev.append((j, f"TP{stage + 1}", (max(lv["tps"][stage], e) if long_ else min(lv["tps"][stage], e)), "tp"))
             stage += 1
-        sl = _sl_after(stage, lv["entry"], lv)
+        sl = _sl_after(stage, e, lv)
         if j >= nxt:
-            return j, "Gegensignal", stage
-    return m - 1, "läuft", stage
+            ev.append((j, "Gegensignal", c[j], "sl"))
+            return j, "Gegensignal", ev
+    return m - 1, "läuft", ev
 
 
 async def bk_chart_payload(symbol, cfg, tf):
@@ -432,7 +441,9 @@ async def bk_chart_payload(symbol, cfg, tf):
             continue
         lv["entry"] = entry
         nxt = next((j for j in sig[k + 1:] if (buy[j] if d == "short" else sell[j])), m - 1)
-        end, res, stage = bk_plan_scan(h, l, c, ema, i, d, lv, bp, nxt)
+        end, res, evs = bk_plan_scan(h, l, c, ema, i, d, lv, bp, nxt)
+        for (jj, txt, pr, kd) in evs:
+            markers.append({"time": ts[jj] // 1000, "kind": "bk_tp" if kd == "tp" else "bk_sl", "dir": d, "price": pr, "text": txt})
         plans.append({"t1": ts[i] // 1000, "t2": ts[end] // 1000, "entry": entry, "sl": lv["sl0"], "tp": lv["tps"][0], "tp2": lv["tps"][1],
                       "tp3": lv["tps"][2], "tpf": lv["final"], "kind": d, "result": res})
     # Zonen: gruene Bloecke (sowie gelbe, wenn gelb gewaehlt) rund um den aktuellen Kurs
@@ -451,6 +462,6 @@ async def bk_chart_payload(symbol, cfg, tf):
                 if lo_ - unit <= lvl <= hi_ + unit and cnt < 40:
                     boxes.append({"kind": "short" if yellow else "long", "state": "open", "armed": False, "t1": t1, "t2": t2, "top": lvl + half, "bottom": lvl - half})
                     cnt += 1
-    return {"lb_trades": plans[-30:], "candles": candles, "wt1": [], "wt2": [], "markers": markers[-60:], "levels": [], "boxes": boxes[-80:],
+    return {"lb_trades": plans[-30:], "candles": candles, "wt1": [], "wt2": [], "markers": sorted(markers, key=lambda x: x["time"])[-250:], "levels": [], "boxes": boxes[-80:],
             "gb_lines": [{"key": "gb_ema", "label": f"EMA {bp['ema']}", "data": [{"time": ts[i] // 1000, "value": ema[i]} for i in range(m)]}],
             "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": m}

@@ -5866,6 +5866,8 @@ function wacRender(d, markers, keepRange) {
 function wacSigMarkers(d) {
   const sig = (d.markers || []).map(m => m.kind === 'pivot_low' ? {time: m.time, position: 'belowBar', color: '#facc15', shape: 'circle', text: m.text || ''}
     : m.kind === 'pivot_high' ? {time: m.time, position: 'aboveBar', color: '#facc15', shape: 'circle', text: m.text || ''}
+    : m.kind === 'bk_tp' || m.kind === 'bk_sl'
+    ? {time: m.time, position: (m.kind === 'bk_tp') === (m.dir === 'long') ? 'aboveBar' : 'belowBar', color: m.kind === 'bk_tp' ? '#22c55e' : '#ef4444', shape: 'circle', text: m.text || ''}
     : m.kind === 'exit_x'
     ? {time: m.time, position: m.dir === 'long' ? 'aboveBar' : 'belowBar', color: '#9ca3af', shape: 'circle', text: m.text || ''}
     : m.kind === 'hold_long' || m.kind === 'hold_short'
