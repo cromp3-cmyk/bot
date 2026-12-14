@@ -544,6 +544,11 @@ async def gb_poll_loop(symbol):
                 await ea_step(symbol)
                 await asyncio.sleep(1.0)
                 continue
+            if cfg["entry_mode"] == "block_ema":      # eigene Strategie "Block EMA Staffel" (blockema.py)
+                from blockema import bk_step
+                await bk_step(symbol)
+                await asyncio.sleep(1.0)
+                continue
             if cfg["entry_mode"] == "recovery_zones":  # eigene Strategie "Strong Recovery Zones" (recoveryzones.py; Positionsverwaltung aus der EMA-Winkel-Engine)
                 from recoveryzones import rz_step
                 await rz_step(symbol)

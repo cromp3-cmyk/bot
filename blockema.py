@@ -1,0 +1,328 @@
+"""
+blockema.py - eigene Strategie "Block EMA Staffel" (entry_mode "block_ema", Config-Praefix bk_*).
+1:1 aus dem Pine "Block EMA Signale (Gruen/Gelb)":
+  * Signal: EMA kreuzt eine Blocklinie (gruen oder gelb) - sofort waehrend der Kerze oder bei Kerzenschluss, "nur Wechsel" optional.
+  * Einstiegszone A = die durchbrochene Zone, B = naechste GRUENE Zone in Handelsrichtung.
+  * TP1/TP2/TP3 = A + (B-A) * 25/50/75 %, End-TP = B - sg*halfG (Unterkante von B bei Buy, Oberkante bei Sell).
+  * SL zuerst A - sg*halfG, nach TP1 auf den Einstieg, nach TP2 auf TP1, nach TP3 auf TP2; End-TP schliesst alles.
+  * Treffer-Modus: "ema" (die EMA beruehrt die Linie) oder "price" (Hoch/Tief bzw. Live-Kurs).
+Es werden KEINE Teilverkaeufe gemacht (wie im Pine): die TPs schieben nur den SL, der End-TP schliesst die ganze Position.
+"""
+import asyncio
+import math
+import time
+
+BK_DEF = {
+    "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true",
+}
+_BK_CACHE = {}
+_AUTO = {"t": {}, "next": 0.0}
+
+
+def _num(cfg, k, d):
+    try:
+        v = cfg.get(k, d)
+        return float(v if v not in (None, "") else d)
+    except Exception:
+        return float(d)
+
+
+def _flag(cfg, k, d="true"):
+    return str(cfg.get(k, d)).lower() in ("true", "1", "yes", "ja")
+
+
+def bk_params(cfg):
+    """-> (p, bp). p = Green-Block-Parameter (nur fuer die Signal-Mathematik), bp = Strategie-Parameter."""
+    import greenblock as G
+    yellow = cfg.get("bk_level", "green") == "yellow"
+    wg = max(0.1, min(5.0, _num(cfg, "bk_width_g", 1.0)))
+    wy = max(0.1, min(5.0, _num(cfg, "bk_width_y", 1.0)))
+    gcfg = {
+        "gb_level": "yellow" if yellow else "green", "gb_ema_len": int(_num(cfg, "bk_ema_len", 9)),
+        "gb_instant": _flag(cfg, "bk_instant"), "gb_only_flip": _flag(cfg, "bk_only_flip"),
+        "gb_fine_shift": int(_num(cfg, "bk_fine_shift", 0)), "gb_width": wy if yellow else wg,
+        "gb_always_in": "off", "gb_exit_mode": "flip", "gb_direction_mode": "both", "gb_wf_on": False, "gb_invert": False,
+    }
+    p = G._gb_params(gcfg)
+    bp = {"yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
+          "hit": "price" if cfg.get("bk_hit_mode", "ema") == "price" else "ema", "a": 2.0 / (p["ema"] + 1)}
+    return p, bp
+
+
+def bk_levels(direction, line, bp):
+    """Zonen-Leiter zu einem Signal. line = die gekreuzte Blocklinie. -> dict(entry_zone, B, sl0, tps[3], final) oder None."""
+    import greenblock as G
+    sg = 1 if direction == "long" else -1
+    div_s = 100.0 if bp["yellow"] else 10.0
+    unit_s = G._unit(line, bp["fine"], div_s)
+    half_s = 0.02 * unit_s * (bp["wy"] if bp["yellow"] else bp["wg"])
+    A = line - sg * half_s                                   # Mitte der durchbrochenen Zone
+    unit_g = G._unit(A, bp["fine"], 10.0)
+    half_g = 0.02 * unit_g * bp["wg"]
+    cs = G._gb_zone_centers(A, bp["fine"], 10.0)
+    tol = unit_g * 1e-6
+    ahead = [c for c in cs if c > A + tol] if sg > 0 else [c for c in reversed(cs) if c < A - tol]
+    if not ahead:
+        return None
+    B = ahead[0]
+    tps = [A + (B - A) * k / 4.0 for k in (1, 2, 3)]
+    return {"A": A, "B": B, "sl0": A - sg * half_g, "tps": tps, "final": B - sg * half_g, "half_g": half_g}
+
+
+def _sl_after(stage, entry, lv):
+    """SL nach 'stage' erreichten TPs: 0 = Zonen-SL, 1 = Einstieg, 2 = TP1, 3 = TP2."""
+    return lv["sl0"] if stage == 0 else entry if stage == 1 else lv["tps"][stage - 2]
+
+
+# ============================================================================
+# SIGNALE
+# ============================================================================
+def bk_signals(h, l, c, p, bp):
+    import greenblock as G
+    if bp["instant"]:
+        buy, sell, px, lines = G.gb_signals_instant(h, l, c, p)
+        return buy, sell, px, lines
+    buy, sell, ema = G.gb_signals(c, p)
+    lines = [(G._gb_line(ema, i, "long" if buy[i] else "short", p) if (buy[i] or sell[i]) else None) for i in range(len(buy))]
+    return buy, sell, None, lines
+
+
+# ============================================================================
+# BACKTEST
+# ============================================================================
+def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
+    import greenblock as G
+    ts, h, l, c = candles[0], candles[2], candles[3], candles[4]
+    n = len(c)
+    margin, leverage = cfg["margin"], cfg["leverage"]
+    a = bp["a"]
+    ema = G._ema(c, bp["ema"])
+    trades, pos = [], None
+    ema_mode = bp["hit"] == "ema"
+
+    def open_pos(d, price, i):
+        lv = bk_levels(d, lines[i], bp) if lines[i] is not None else None
+        return {"dir": d, "entry": price, "size": margin * leverage / price, "i": i, "lv": lv, "stage": 0,
+                "sl": lv["sl0"] if lv else None}
+
+    for i in range(max(start_i, 1), n):
+        if pos is not None and pos["i"] < i and pos["lv"]:
+            prev = ema[i - 1]
+            hi = a * h[i] + (1 - a) * prev if ema_mode else h[i]
+            lo = a * l[i] + (1 - a) * prev if ema_mode else l[i]
+            d, lv, e = pos["dir"], pos["lv"], pos["entry"]
+            long_ = d == "long"
+            if (long_ and lo <= pos["sl"]) or (not long_ and hi >= pos["sl"]):
+                nm = "SL" if pos["stage"] == 0 else "BREAKEVEN" if pos["stage"] == 1 else f"SL-TP{pos['stage'] - 1}"
+                G._bt_close_trade(trades, d, e, pos["sl"], pos["size"], i, pos["i"], "BK-" + nm, ts=ts)
+                pos = None
+            else:
+                ext = hi if long_ else lo
+                if (long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"]):
+                    G._bt_close_trade(trades, d, e, lv["final"], pos["size"], i, pos["i"], "BK-TP", ts=ts)
+                    pos = None
+                else:
+                    while pos["stage"] < 3 and ((long_ and ext >= lv["tps"][pos["stage"]]) or (not long_ and ext <= lv["tps"][pos["stage"]])):
+                        pos["stage"] += 1
+                    pos["sl"] = _sl_after(pos["stage"], e, lv)
+        tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
+        if tri is None:
+            continue
+        price = px[i] if (px is not None and px[i] is not None) else c[i]
+        if pos is not None and pos["dir"] == tri:
+            continue
+        if pos is not None:
+            G._bt_close_trade(trades, pos["dir"], pos["entry"], price, pos["size"], i, pos["i"], "BK-FLIP", ts=ts)
+        pos = open_pos(tri, price, i)
+    if pos is not None:
+        G._bt_close_trade(trades, pos["dir"], pos["entry"], c[n - 1], pos["size"], n - 1, pos["i"], "END-OF-BACKTEST", ts=ts)
+    return trades
+
+
+async def run_bk_backtest(symbol, cfg, days, exclude_top_n=1):
+    import greenblock as G
+    max_candles = G.BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    resolution = cfg.get("bk_resolution", "5m")
+    if resolution in G.SUB_MINUTE_RESOLUTIONS:
+        max_candles = min(max_candles, 5000)
+    p, bp = bk_params(cfg)
+    candles, err = await G._fetch_cached_mo7_backtest_candles(symbol, resolution, days, max_candles, market_type=cfg.get("binance_market_type", "spot"))
+    if err:
+        return {"error": err}
+    warm = G._gb_warm(p)
+    if not candles or len(candles[4]) < warm + 50:
+        return {"error": f"Zu wenig historische Kerzen für einen aussagekräftigen Backtest erhalten (mind. ~{warm + 50} nötig)."}
+    ts = candles[0]
+    buy, sell, px, lines = await asyncio.to_thread(bk_signals, candles[2], candles[3], candles[4], p, bp)
+    trades = bk_simulate(candles, cfg, buy, sell, px, lines, warm, p, bp)
+    stats = G.summarize_backtest_trades(trades, exclude_top_n)
+    usable_days = (ts[-1] - ts[warm]) / 86_400_000 if warm < len(ts) else 0
+    return {
+        "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
+        "requested_days": days, "actual_days_covered": round(usable_days, 1),
+        "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
+        "note": f"Block EMA Staffel ({'gelb' if bp['yellow'] else 'grün'}, EMA {bp['ema']}, {'sofort' if bp['instant'] else 'Kerzenschluss'}); "
+                f"Treffer: {'EMA berührt die Linie' if bp['hit'] == 'ema' else 'Kurs (Hoch/Tief)'}; SL: Zone → Einstieg → TP1 → TP2, End-TP = nächste grüne Zone (kein Teilverkauf).",
+        "signals_buy": sum(buy[warm:]), "signals_sell": sum(sell[warm:]),
+        "stats": stats,
+        "stats_long": G.summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
+        "stats_short": G.summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
+        "trades": trades,
+    }
+
+
+# ============================================================================
+# LIVE
+# ============================================================================
+def _set_dash(st, pos, lv):
+    """Anzeige im Dashboard (SL-/TP-Linien) ueber die ea_*-Felder."""
+    st["ea_sl_price"] = pos["sl"]
+    st["ea_tps"] = list(lv["tps"]) + [lv["final"]]
+    st["ea_tp_pcts"] = [100.0] * 4
+    st["ea_tp_done"] = pos["stage"]
+    st["ea_tp_price"] = None
+
+
+async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G):
+    lvs = st.get("bk_lv")
+    pos_dir = st["position"]
+    if not lvs or pos_dir is None or price is None or prev_ema is None:
+        return
+    if run_id is not None and lvs.get("run_id") == run_id:
+        return                              # Treffer erst NACH der Einstiegskerze (wie im Pine)
+    m = a * price + (1 - a) * prev_ema if hit_ema else price
+    long_ = pos_dir == "long"
+    lv, e = lvs["lv"], lvs["entry"]
+    if (long_ and m <= lvs["sl"]) or (not long_ and m >= lvs["sl"]):
+        nm = "SL" if lvs["stage"] == 0 else "BREAKEVEN" if lvs["stage"] == 1 else f"SL-TP{lvs['stage'] - 1}"
+        G.debug_log(f"🚪 [{symbol}] Block EMA {nm}: {pos_dir.upper()} @ {price} (SL {round(lvs['sl'], 6)}, {'EMA' if hit_ema else 'Kurs'} {round(m, 6)})")
+        await G.execute_exit(symbol, price, "BK-" + nm)
+        if st["position"] is None:
+            st["bk_lv"] = None
+            G._ea_clear_levels(st)
+        return
+    if (long_ and m >= lv["final"]) or (not long_ and m <= lv["final"]):
+        G.debug_log(f"🎯 [{symbol}] Block EMA End-TP (nächste grüne Zone): {pos_dir.upper()} @ {price} (Ziel {round(lv['final'], 6)})")
+        await G.execute_exit(symbol, price, "BK-TP")
+        if st["position"] is None:
+            st["bk_lv"] = None
+            G._ea_clear_levels(st)
+        return
+    moved = False
+    while lvs["stage"] < 3 and ((long_ and m >= lv["tps"][lvs["stage"]]) or (not long_ and m <= lv["tps"][lvs["stage"]])):
+        lvs["stage"] += 1
+        moved = True
+        G.debug_log(f"📡 [{symbol}] Block EMA TP{lvs['stage']} erreicht ({round(lv['tps'][lvs['stage'] - 1], 6)}) - SL → {'Einstieg' if lvs['stage'] == 1 else 'TP' + str(lvs['stage'] - 1)}")
+    if moved:
+        lvs["sl"] = _sl_after(lvs["stage"], e, lv)
+        _set_dash(st, lvs, lv)
+
+
+async def _bk_enter(symbol, tri, price, line, bp, G, how):
+    b = G.BOTS[symbol]
+    st = b["state"]
+    lv = bk_levels(tri, line, bp) if line is not None else None
+    pos = st["position"]
+    if lv is None:
+        G.debug_log(f"⚠️ [{symbol}] Block EMA: keine Zone für das {tri.upper()}-Signal gefunden - übersprungen")
+        return
+    if pos is None:
+        G.debug_log(f"📡 [{symbol}] Block EMA Einstieg ({how}): {tri.upper()} @ {price} | Zone {round(lv['A'], 6)} → nächste grüne Zone {round(lv['B'], 6)}")
+        await G.execute_entry(symbol, tri, price, is_add_on=False)
+    elif pos != tri:
+        G.debug_log(f"🔄 [{symbol}] Block EMA Flip ({how}): {pos.upper()} → {tri.upper()} @ {price}")
+        if not await G.execute_reverse(symbol, price, "BK-FLIP", size_multiplier=1.0):
+            return
+    else:
+        return
+    if st["position"] is not None:
+        entry = st.get("avg_entry_price") or price
+        run_id = st.get("bk_run_id")
+        st["bk_lv"] = {"lv": lv, "entry": entry, "stage": 0, "sl": lv["sl0"], "run_id": run_id}
+        _set_dash(st, st["bk_lv"], lv)
+        G.debug_log(f"🎯 [{symbol}] Block EMA: SL {round(lv['sl0'], 6)} | TP1 {round(lv['tps'][0], 6)} | TP2 {round(lv['tps'][1], 6)} | TP3 {round(lv['tps'][2], 6)} | End-TP {round(lv['final'], 6)}")
+
+
+async def bk_step(symbol):
+    import greenblock as G
+    b = G.BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    now = time.time()
+    if cfg["bot_active"] and not st.get("session_started") and _flag(cfg, "bk_autostart"):
+        t_go = _AUTO["t"].get(symbol)
+        if t_go is None:
+            t_go = _AUTO["t"][symbol] = max(now, _AUTO["next"]) + 5
+            _AUTO["next"] = t_go + 20
+            G.debug_log(f"🔁 [{symbol}] Block EMA startet nach dem Deploy selbst in {int(t_go - now)} s")
+        if now >= t_go:
+            st["session_started"] = True
+            G.debug_log(f"▶️ [{symbol}] Block EMA nach Deploy/Neustart automatisch gestartet")
+    if not cfg["bot_active"] or not st.get("session_started"):
+        if cfg["bot_active"] is False:
+            _AUTO["t"].pop(symbol, None)
+        if now - st.get("bk_hb", 0.0) > 300:
+            st["bk_hb"] = now
+            G.debug_log(f"⏸️ [{symbol}] Block EMA pausiert: {'Bot nicht gestartet' if not cfg['bot_active'] else 'noch nicht per Start-Knopf gestartet'}")
+        st["bk_seen"] = None
+        _BK_CACHE.pop(symbol, None)
+        return
+    from hosskombi import hk_fetch_vol
+    p, bp = bk_params(cfg)
+    resolution = cfg.get("bk_resolution", "5m")
+    if not G._ea_res_ok(resolution):
+        resolution = "5m"
+    res_s = G._res_seconds(resolution)
+    price = st.get("last_price")
+    cache = _BK_CACHE.get(symbol)
+    if cache is None or ((res_s <= 60 or (now % res_s) < 8) and now - st.get("bk_fetch_t", 0.0) >= 4):
+        need = max(300, G._gb_warm(p) * 3)
+        data = await hk_fetch_vol(symbol, resolution, need, res_s, cfg.get("binance_market_type", "spot"))
+        st["bk_fetch_t"] = now
+        if data and len(data[4]) > G._gb_warm(p) + 3:
+            ts, c = list(data[0][:-1]), list(data[4][:-1])
+            age = (now * 1000 - ts[-1]) / 1000
+            plausible = price is None or not c[-1] or abs(c[-1] - price) / price * 100 <= 2.0
+            if age <= 300 + res_s and plausible:
+                ema = G._ema(c, bp["ema"])
+                cache = _BK_CACHE[symbol] = {"ts": ts, "c": c, "ema": ema}
+    if cache is None:
+        return
+    ts, c, ema = cache["ts"], cache["c"], cache["ema"]
+    run_id = ts[-1] + res_s * 1000                     # Kennung der laufenden Kerze
+    st["bk_run_id"] = run_id
+    if st["position"] is not None:
+        await _bk_exit_check(symbol, st, price, bp["a"], ema[-1], bp["hit"] == "ema", run_id, G)
+    elif st.get("bk_lv"):
+        st["bk_lv"] = None
+    if price is None:
+        return
+    handled = st.setdefault("bk_handled", set())
+    first = st.get("bk_seen") is None
+    # Sofort: laufende Kerze mit dem Live-Preis als Schlusskurs auswerten
+    if bp["instant"] and len(c) > G._gb_warm(p) + 2 and (now * 1000 - ts[-1]) / 1000 <= 2 * res_s + 300:
+        buy, sell, em = await asyncio.to_thread(G.gb_signals, c + [price], p)
+        tri = None if (buy[-1] and sell[-1]) else "long" if buy[-1] else "short" if sell[-1] else None
+        if tri is not None and not first and (run_id, tri) not in handled:
+            handled.add((run_id, tri))
+            if len(handled) > 50:
+                st["bk_handled"] = handled = {k for k in handled if k[0] >= run_id}
+            line = G._gb_line(em, len(em) - 1, tri, p)
+            G.debug_log(f"⚡ [{symbol}] Block EMA Sofort-Signal ({'BUY' if tri == 'long' else 'SELL'}) @ {price}")
+            await _bk_enter(symbol, tri, price, line, bp, G, "sofort")
+    # Kerzenschluss
+    last = st.get("bk_seen")
+    if last is None or ts[-1] > last:
+        st["bk_seen"] = ts[-1]
+        if last is None:
+            G.debug_log(f"🟢 [{symbol}] Block EMA gestartet ({resolution}, {'gelb' if bp['yellow'] else 'grün'}, EMA {bp['ema']}, Treffer: {bp['hit']}) - wartet auf das nächste Signal")
+            return
+        if not bp["instant"]:
+            buy, sell, em = await asyncio.to_thread(G.gb_signals, c, p)
+            tri = None if (buy[-1] and sell[-1]) else "long" if buy[-1] else "short" if sell[-1] else None
+            if tri is not None:
+                line = G._gb_line(em, len(em) - 1, tri, p)
+                await _bk_enter(symbol, tri, price if price is not None else c[-1], line, bp, G, "Kerzenschluss")
+    if now - st.get("bk_hb", 0.0) > 300:
+        st["bk_hb"] = now
+        G.debug_log(f"🟢 [{symbol}] Block EMA läuft ({resolution}): Position={st['position'] or 'flach'}, Preis={price}")
