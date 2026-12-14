@@ -623,7 +623,36 @@ async def rz_chart_payload(symbol, cfg, tf):
             continue
         boxes.append({"kind": "long" if dr_ == 1 else "short", "bottom": bot, "top": top, "t1": t1, "t2": t2, "state": "open" if en_ms is None else "closed", "armed": en_ms is None})
     candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(m)]
-    return {"candles": candles, "wt1": [], "wt2": [], "markers": sorted(markers, key=lambda x: x["time"]),
+    # Handelsplan je Signal (Einstieg, SL, TP1, TP2) als Zonen im Chart: SL rot, TPs gruen; Ende = erster Kontakt mit SL/TP2 oder das naechste Gegensignal
+    import greenblock as G
+    gp = G._ea_params(cfg)
+    zone_sl, zone_tp = rz_sl_zone_on(cfg), rz_zone_tp_on(cfg)
+    sig_idx = [i for i in range(m) if r["buy"][i] or r["sell"][i]]
+    trades_vis, last_dir = [], None
+    for k_, i in enumerate(sig_idx):
+        d1 = 1 if r["buy"][i] else -1
+        dname = "long" if d1 == 1 else "short"
+        if alt and dname == last_dir:
+            continue
+        last_dir = dname
+        entry = c[i]
+        sl = rz_zone_sl(dname, entry, r["slref"].get((i, d1)), rp_sl_buf(cfg)) if zone_sl else None
+        if not zone_sl and gp["sl_usd"] > 0:
+            sl = G._gb_levels(dname, entry, (float(cfg.get("margin", 100)) * float(cfg.get("leverage", 10))) / entry, gp)[0]
+        lad = rz_ladder(dname, entry, r["tgt"].get((i, d1)), rp_tp1(cfg)) if zone_tp else []
+        nxt = sig_idx[k_ + 1] if k_ + 1 < len(sig_idx) else m - 1
+        end = m - 1
+        for j in range(i + 1, m):
+            hit_sl = sl is not None and ((l[j] <= sl) if d1 == 1 else (h[j] >= sl))
+            hit_tp2 = len(lad) > 1 and ((h[j] >= lad[1][0]) if d1 == 1 else (l[j] <= lad[1][0]))
+            if hit_sl or hit_tp2 or j >= nxt:
+                end = j
+                break
+        trades_vis.append({"t1": ts[i] // 1000, "t2": ts[end] // 1000, "entry": entry, "sl": sl, "tp": lad[0][0] if lad else None, "tp2": lad[1][0] if len(lad) > 1 else None,
+                           "kind": dname, "result": ""})
+    t_first = candles[0]["time"]
+    lb = [t_ for t_ in trades_vis if t_["t1"] >= t_first][-40:]
+    return {"lb_trades": lb, "candles": candles, "wt1": [], "wt2": [], "markers": sorted(markers, key=lambda x: x["time"]),
             "levels": [], "boxes": boxes[-80:], "gb_lines": [], "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": m}
 
 
