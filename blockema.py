@@ -146,11 +146,12 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
                 pos = None
             else:
                 ext = hi if long_ else lo
-                if (long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"]):
+                pok = (h[i] >= e) if long_ else (l[i] <= e)      # ein TP wird nie im Minus ausgefuehrt: der Kurs muss mindestens den Einstieg erreichen
+                if pok and ((long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"])):
                     G._bt_close_trade(trades, d, e, (max(lv["final"], e) if long_ else min(lv["final"], e)), pos["size"], i, pos["i"], "BK-TP", ts=ts)   # lag der Kurs beim Einstieg schon jenseits des Ziels, wird zum Einstiegskurs (nicht schlechter) ausgefuehrt
                     pos = None
                 else:
-                    while pos["stage"] < 3 and ((long_ and ext >= lv["tps"][pos["stage"]]) or (not long_ and ext <= lv["tps"][pos["stage"]])):
+                    while pok and pos["stage"] < 3 and ((long_ and ext >= lv["tps"][pos["stage"]]) or (not long_ and ext <= lv["tps"][pos["stage"]])):
                         k = pos["stage"]
                         cs = min(pos["size"], pos["size0"] * bp["pcts"][k] / 100.0)
                         if cs > 0:
@@ -236,7 +237,8 @@ async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G, bp_
             st["bk_lv"] = None
             G._ea_clear_levels(st)
         return
-    if (long_ and m >= lv["final"]) or (not long_ and m <= lv["final"]):
+    pok = (price >= e) if long_ else (price <= e)      # ein TP wird nie im Minus ausgefuehrt (bei EMA-Treffer kann der Kurs sonst unter dem Einstieg liegen)
+    if pok and ((long_ and m >= lv["final"]) or (not long_ and m <= lv["final"])):
         G.debug_log(f"🎯 [{symbol}] Block EMA End-TP (nächste grüne Zone): {pos_dir.upper()} @ {price} (Ziel {round(lv['final'], 6)})")
         await G.execute_exit(symbol, price, "BK-TP")
         if st["position"] is None:
@@ -244,7 +246,7 @@ async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G, bp_
             G._ea_clear_levels(st)
         return
     moved = False
-    while lvs["stage"] < 3 and ((long_ and m >= lv["tps"][lvs["stage"]]) or (not long_ and m <= lv["tps"][lvs["stage"]])):
+    while pok and lvs["stage"] < 3 and ((long_ and m >= lv["tps"][lvs["stage"]]) or (not long_ and m <= lv["tps"][lvs["stage"]])):
         k = lvs["stage"]
         pct = bp_pcts[k]
         rem = lvs.get("rem", 100.0)
