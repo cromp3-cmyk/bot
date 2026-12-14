@@ -3893,6 +3893,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div><div class="label">davon Teilverkäufe (Fills)</div><div class="value" id="bt-fills">-</div></div>
       <div><div class="label">Trefferquote</div><div class="value" id="bt-winrate">-</div></div>
       <div><div class="label">Summe aller Gewinne / Verluste $</div><div class="value" id="bt-gross">-</div></div>
+      <div style="flex-basis:100%;"><div class="label">Wie oft welcher TP / SL erreicht wurde (in % der Trades)</div><div class="value" id="bt-hits" style="font-size:13px; line-height:1.7; font-weight:500;">-</div></div>
       <div><div class="label">Gesamt-PnL $</div><div class="value" id="bt-pnl">-</div></div>
       <div><div class="label">Max Drawdown $</div><div class="value" id="bt-dd">-</div></div>
       <div><div class="label">Ø Gewinn / Ø Verlust $</div><div class="value" id="bt-avg">-</div></div>
@@ -5644,6 +5645,7 @@ document.getElementById('btn-backtest').addEventListener('click', async () => {
       document.getElementById('bt-trades').innerText = data.stats.trades;
       document.getElementById('bt-fills').innerText = data.stats.fills ?? data.stats.trades;
       document.getElementById('bt-winrate').innerText = data.stats.win_rate_pct + '%';
+      document.getElementById('bt-hits').innerHTML = (data.stats.bk_hits || []).length ? `${data.stats.bk_positions} Trades · ` + data.stats.bk_hits.map(h => `<b>${h.name}</b> ${h.n}× (${h.pct}%)`).join(' · ') : '-';
       document.getElementById('bt-gross').innerHTML = data.stats.gross_profit_usd === undefined ? '-' : `<span class="green">+${data.stats.gross_profit_usd}</span> / <span class="red">${data.stats.gross_loss_usd}</span>`;
       const pnlEl = document.getElementById('bt-pnl');
       pnlEl.innerText = data.stats.total_pnl_usd;

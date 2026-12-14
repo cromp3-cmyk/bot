@@ -216,6 +216,12 @@ async def run_bk_backtest(symbol, cfg, days, exclude_top_n=1):
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
     stats["gross_profit_usd"] = round(sum(t["pnl"] for t in trades if t["pnl"] > 0), 2)     # Summe aller Gewinne
     stats["gross_loss_usd"] = round(sum(t["pnl"] for t in trades if t["pnl"] < 0), 2)       # Summe aller Verluste
+    from collections import Counter
+    rc = Counter(t["reason"] for t in trades)
+    n_pos = len({(t.get("entry_ts"), t["dir"]) for t in trades})
+    hits = [("TP1", "BK-TP1"), ("TP2", "BK-TP2"), ("TP3", "BK-TP3"), ("End-TP", "BK-TP"), ("SL", "BK-SL"), ("Break-even", "BK-BREAKEVEN"), ("SL auf TP1", "BK-SL-TP1"), ("SL auf TP2", "BK-SL-TP2"), ("Flip", "BK-FLIP")]
+    stats["bk_positions"] = n_pos
+    stats["bk_hits"] = [{"name": nm, "n": rc.get(k, 0), "pct": round(100.0 * rc.get(k, 0) / n_pos, 1) if n_pos else 0.0} for nm, k in hits]
     usable_days = (ts[-1] - ts[warm]) / 86_400_000 if warm < len(ts) else 0
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
