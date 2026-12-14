@@ -14,7 +14,7 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_sl0_on": "true", "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_sl0_on": "true", "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
 # Boersen-Eroeffnungen (Ortszeit, Zeitzone): kein neuer Trade X Min. davor/danach. Sommer-/Winterzeit wird ueber die Zeitzone beruecksichtigt.
 BK_MARKETS = {"New York": ("America/New_York", 9, 30), "Asien (Tokio)": ("Asia/Tokyo", 9, 0), "Australien (Sydney)": ("Australia/Sydney", 10, 0), "London": ("Europe/London", 8, 0)}
@@ -50,7 +50,7 @@ def bk_params(cfg):
     p = G._gb_params(gcfg)
     bp = {"yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
           "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
-          "sl0": _flag(cfg, "bk_sl0_on"),
+          "sl0": _flag(cfg, "bk_sl0_on"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
           "nt": [m for m, k in BK_MARKETS_CFG if _flag(cfg, k)], "nt_b": max(0.0, _num(cfg, "bk_nt_before", 15)), "nt_a": max(0.0, _num(cfg, "bk_nt_after", 15)),
           "hit": "price" if cfg.get("bk_hit_mode", "ema") == "price" else "ema", "a": 2.0 / (p["ema"] + 1)}
     return p, bp
@@ -96,9 +96,16 @@ def bk_levels(direction, line, bp):
     return {"A": A, "B": B, "sl0": (A - sg * half_g) if bp["sl0"] else None, "tps": tps, "final": B - sg * half_g, "half_g": half_g}
 
 
-def _sl_after(stage, entry, lv):
-    """SL nach 'stage' erreichten TPs: 0 = Zonen-SL, 1 = Einstieg, 2 = TP1, 3 = TP2."""
-    return lv["sl0"] if stage == 0 else entry if stage == 1 else lv["tps"][stage - 2]
+def _be_px(direction, entry, size, plus_usd):
+    """Break-Even-Preis: Einstieg, um plus_usd ($ Gewinn der Restposition) ins Plus verschoben."""
+    if plus_usd > 0 and size and size > 0:
+        return entry + (1 if direction == "long" else -1) * plus_usd / size
+    return entry
+
+
+def _sl_after(stage, entry, lv, be=None):
+    """SL nach 'stage' erreichten TPs: 0 = Zonen-SL, 1 = Einstieg (+ kleiner Aufschlag), 2 = TP1, 3 = TP2."""
+    return lv["sl0"] if stage == 0 else (be if be is not None else entry) if stage == 1 else lv["tps"][stage - 2]
 
 
 # ============================================================================
@@ -158,7 +165,7 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
                             G._bt_close_trade(trades, d, e, (max(lv["tps"][k], e) if long_ else min(lv["tps"][k], e)), cs, i, pos["i"], f"BK-TP{k + 1}", ts=ts)
                             pos["size"] -= cs
                         pos["stage"] += 1
-                    pos["sl"] = _sl_after(pos["stage"], e, lv)
+                    pos["sl"] = _sl_after(pos["stage"], e, lv, _be_px(d, e, pos["size"], bp["be_plus"]))
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         if tri is None:
             continue
@@ -192,6 +199,8 @@ async def run_bk_backtest(symbol, cfg, days, exclude_top_n=1):
     buy, sell, px, lines = await asyncio.to_thread(bk_signals, candles[2], candles[3], candles[4], p, bp)
     trades = bk_simulate(candles, cfg, buy, sell, px, lines, warm, p, bp)
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
+    stats["gross_profit_usd"] = round(sum(t["pnl"] for t in trades if t["pnl"] > 0), 2)     # Summe aller Gewinne
+    stats["gross_loss_usd"] = round(sum(t["pnl"] for t in trades if t["pnl"] < 0), 2)       # Summe aller Verluste
     usable_days = (ts[-1] - ts[warm]) / 86_400_000 if warm < len(ts) else 0
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
@@ -219,7 +228,7 @@ def _set_dash(st, pos, lv):
     st["ea_tp_price"] = None
 
 
-async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G, bp_pcts):
+async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G, bp_pcts, bp_plus=0.0):
     lvs = st.get("bk_lv")
     pos_dir = st["position"]
     if not lvs or pos_dir is None or price is None or prev_ema is None:
@@ -259,7 +268,7 @@ async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G, bp_
         moved = True
         G.debug_log(f"📡 [{symbol}] Block EMA TP{lvs['stage']} erreicht ({round(lv['tps'][lvs['stage'] - 1], 6)}) - SL → {'Einstieg' if lvs['stage'] == 1 else 'TP' + str(lvs['stage'] - 1)}")
     if moved:
-        lvs["sl"] = _sl_after(lvs["stage"], e, lv)
+        lvs["sl"] = _sl_after(lvs["stage"], e, lv, _be_px(pos_dir, e, st.get("total_coin_size") or 0, bp_plus))
         _set_dash(st, lvs, lv)
 
 
@@ -341,7 +350,7 @@ async def bk_step(symbol):
     run_id = ts[-1] + res_s * 1000                     # Kennung der laufenden Kerze
     st["bk_run_id"] = run_id
     if st["position"] is not None:
-        await _bk_exit_check(symbol, st, price, bp["a"], ema[-1], bp["hit"] == "ema", run_id, G, bp["pcts"])
+        await _bk_exit_check(symbol, st, price, bp["a"], ema[-1], bp["hit"] == "ema", run_id, G, bp["pcts"], bp["be_plus"])
     elif st.get("bk_lv"):
         st["bk_lv"] = None
     if price is None:
@@ -380,7 +389,7 @@ async def bk_step(symbol):
 # ============================================================================
 # CHART
 # ============================================================================
-def bk_plan_scan(h, l, c, ema, i0, d, lv, bp, nxt):
+def bk_plan_scan(h, l, c, ema, i0, d, lv, bp, nxt, size=0.0):
     """Verlauf eines Trades ab Kerze i0 (fuer die Chart-Anzeige, gleiche Regeln wie der Backtest).
     -> (Endkerze, Ergebnistext, Ereignisse [(Kerze, Text, Preis, 'tp'|'sl')])."""
     a, stage, long_ = bp["a"], 0, d == "long"
@@ -404,7 +413,7 @@ def bk_plan_scan(h, l, c, ema, i0, d, lv, bp, nxt):
         while pok and stage < 3 and ((long_ and ext >= lv["tps"][stage]) or (not long_ and ext <= lv["tps"][stage])):
             ev.append((j, f"TP{stage + 1}", (max(lv["tps"][stage], e) if long_ else min(lv["tps"][stage], e)), "tp"))
             stage += 1
-        sl = _sl_after(stage, e, lv)
+        sl = _sl_after(stage, e, lv, _be_px(d, e, size * max(0.0, 1.0 - sum(bp["pcts"][:stage]) / 100.0) if stage else size, bp["be_plus"]))
         if j >= nxt:
             ev.append((j, "Gegensignal", c[j], "sl"))
             return j, "Gegensignal", ev
@@ -441,7 +450,7 @@ async def bk_chart_payload(symbol, cfg, tf):
             continue
         lv["entry"] = entry
         nxt = next((j for j in sig[k + 1:] if (buy[j] if d == "short" else sell[j])), m - 1)
-        end, res, evs = bk_plan_scan(h, l, c, ema, i, d, lv, bp, nxt)
+        end, res, evs = bk_plan_scan(h, l, c, ema, i, d, lv, bp, nxt, (float(cfg.get("margin", 100)) * float(cfg.get("leverage", 10))) / entry)
         for (jj, txt, pr, kd) in evs:
             markers.append({"time": ts[jj] // 1000, "kind": "bk_tp" if kd == "tp" else "bk_sl", "dir": d, "price": pr, "text": txt})
         plans.append({"t1": ts[i] // 1000, "t2": ts[end] // 1000, "entry": entry, "sl": lv["sl0"], "tp": lv["tps"][0], "tp2": lv["tps"][1],
