@@ -14,8 +14,11 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_sl0_on": "true", "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_sl0_on": "true", "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
+# Boersen-Eroeffnungen (Ortszeit, Zeitzone): kein neuer Trade X Min. davor/danach. Sommer-/Winterzeit wird ueber die Zeitzone beruecksichtigt.
+BK_MARKETS = {"New York": ("America/New_York", 9, 30), "Asien (Tokio)": ("Asia/Tokyo", 9, 0), "Australien (Sydney)": ("Australia/Sydney", 10, 0), "London": ("Europe/London", 8, 0)}
+BK_MARKETS_CFG = [("New York", "bk_nt_ny"), ("Asien (Tokio)", "bk_nt_asia"), ("Australien (Sydney)", "bk_nt_aus"), ("London", "bk_nt_lon")]
 _BK_CACHE = {}
 _AUTO = {"t": {}, "next": 0.0}
 
@@ -48,8 +51,29 @@ def bk_params(cfg):
     bp = {"yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
           "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
           "sl0": _flag(cfg, "bk_sl0_on"),
+          "nt": [m for m, k in BK_MARKETS_CFG if _flag(cfg, k)], "nt_b": max(0.0, _num(cfg, "bk_nt_before", 15)), "nt_a": max(0.0, _num(cfg, "bk_nt_after", 15)),
           "hit": "price" if cfg.get("bk_hit_mode", "ema") == "price" else "ema", "a": 2.0 / (p["ema"] + 1)}
     return p, bp
+
+
+def bk_blocked(t0_ms, t1_ms, bp):
+    """Ueberschneidet [t0, t1] (ms) das Sperrfenster rund um eine Boersen-Eroeffnung (Mo-Fr, Ortszeit)? -> Name des Marktes oder None."""
+    if not bp["nt"]:
+        return None
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    for name in bp["nt"]:
+        tzn, hh, mm = BK_MARKETS[name]
+        tz = ZoneInfo(tzn)
+        d0 = _dt.datetime.fromtimestamp(t0_ms / 1000.0, tz).date()
+        for k in (-1, 0, 1):
+            day = d0 + _dt.timedelta(days=k)
+            if day.weekday() >= 5:
+                continue
+            op = _dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=tz).timestamp() * 1000.0
+            if t0_ms <= op + bp["nt_a"] * 60000.0 and t1_ms >= op - bp["nt_b"] * 60000.0:
+                return name
+    return None
 
 
 def bk_levels(direction, line, bp):
@@ -100,6 +124,7 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
     margin, leverage = cfg["margin"], cfg["leverage"]
     a = bp["a"]
     ema = G._ema(c, bp["ema"])
+    res_ms = (ts[1] - ts[0]) if n > 1 else 60000
     trades, pos = [], None
     ema_mode = bp["hit"] == "ema"
 
@@ -139,6 +164,8 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
         price = px[i] if (px is not None and px[i] is not None) else c[i]
         if pos is not None and pos["dir"] == tri:
             continue
+        if bp["nt"] and bk_blocked(ts[i], ts[i] + res_ms, bp):
+            continue                        # Sperrzeit um eine Boersen-Eroeffnung: kein neuer Trade / kein Flip
         if pos is not None:
             G._bt_close_trade(trades, pos["dir"], pos["entry"], price, pos["size"], i, pos["i"], "BK-FLIP", ts=ts)
         pos = open_pos(tri, price, i)
@@ -239,6 +266,11 @@ async def _bk_enter(symbol, tri, price, line, bp, G, how):
     st = b["state"]
     lv = bk_levels(tri, line, bp) if line is not None else None
     pos = st["position"]
+    if pos != tri and bp["nt"]:
+        nm_ = bk_blocked(time.time() * 1000.0, time.time() * 1000.0, bp)
+        if nm_:
+            G.debug_log(f"⏳ [{symbol}] Block EMA: {tri.upper()}-Signal ignoriert - Sperrzeit um die {nm_}-Eröffnung (±{bp['nt_b']:g}/{bp['nt_a']:g} Min.)")
+            return
     if lv is None:
         G.debug_log(f"⚠️ [{symbol}] Block EMA: keine Zone für das {tri.upper()}-Signal gefunden - übersprungen")
         return
@@ -387,6 +419,8 @@ async def bk_chart_payload(symbol, cfg, tf):
     for k, i in enumerate(sig):
         d = "long" if buy[i] else "short"
         if d == last_dir:
+            continue
+        if bp["nt"] and bk_blocked(ts[i], ts[i] + res_s * 1000, bp):
             continue
         last_dir = d
         entry = px[i] if (px is not None and px[i] is not None) else c[i]
