@@ -14,7 +14,7 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_sl0_on": "true", "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
 _BK_CACHE = {}
 _AUTO = {"t": {}, "next": 0.0}
@@ -47,6 +47,7 @@ def bk_params(cfg):
     p = G._gb_params(gcfg)
     bp = {"yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
           "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
+          "sl0": _flag(cfg, "bk_sl0_on"),
           "hit": "price" if cfg.get("bk_hit_mode", "ema") == "price" else "ema", "a": 2.0 / (p["ema"] + 1)}
     return p, bp
 
@@ -68,7 +69,7 @@ def bk_levels(direction, line, bp):
         return None
     B = ahead[0]
     tps = [A + (B - A) * k / 4.0 for k in (1, 2, 3)]
-    return {"A": A, "B": B, "sl0": A - sg * half_g, "tps": tps, "final": B - sg * half_g, "half_g": half_g}
+    return {"A": A, "B": B, "sl0": (A - sg * half_g) if bp["sl0"] else None, "tps": tps, "final": B - sg * half_g, "half_g": half_g}
 
 
 def _sl_after(stage, entry, lv):
@@ -114,7 +115,7 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
             lo = a * l[i] + (1 - a) * prev if ema_mode else l[i]
             d, lv, e = pos["dir"], pos["lv"], pos["entry"]
             long_ = d == "long"
-            if (long_ and lo <= pos["sl"]) or (not long_ and hi >= pos["sl"]):
+            if pos["sl"] is not None and ((long_ and lo <= pos["sl"]) or (not long_ and hi >= pos["sl"])):
                 nm = "SL" if pos["stage"] == 0 else "BREAKEVEN" if pos["stage"] == 1 else f"SL-TP{pos['stage'] - 1}"
                 G._bt_close_trade(trades, d, e, pos["sl"], pos["size"], i, pos["i"], "BK-" + nm, ts=ts)
                 pos = None
@@ -200,7 +201,7 @@ async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G, bp_
     m = a * price + (1 - a) * prev_ema if hit_ema else price
     long_ = pos_dir == "long"
     lv, e = lvs["lv"], lvs["entry"]
-    if (long_ and m <= lvs["sl"]) or (not long_ and m >= lvs["sl"]):
+    if lvs["sl"] is not None and ((long_ and m <= lvs["sl"]) or (not long_ and m >= lvs["sl"])):
         nm = "SL" if lvs["stage"] == 0 else "BREAKEVEN" if lvs["stage"] == 1 else f"SL-TP{lvs['stage'] - 1}"
         G.debug_log(f"🚪 [{symbol}] Block EMA {nm}: {pos_dir.upper()} @ {price} (SL {round(lvs['sl'], 6)}, {'EMA' if hit_ema else 'Kurs'} {round(m, 6)})")
         await G.execute_exit(symbol, price, "BK-" + nm)
@@ -255,7 +256,7 @@ async def _bk_enter(symbol, tri, price, line, bp, G, how):
         run_id = st.get("bk_run_id")
         st["bk_lv"] = {"lv": lv, "entry": entry, "stage": 0, "sl": lv["sl0"], "run_id": run_id, "rem": 100.0}
         _set_dash(st, st["bk_lv"], lv)
-        G.debug_log(f"🎯 [{symbol}] Block EMA: SL {round(lv['sl0'], 6)} | TP1 {round(lv['tps'][0], 6)} | TP2 {round(lv['tps'][1], 6)} | TP3 {round(lv['tps'][2], 6)} | End-TP {round(lv['final'], 6)}")
+        G.debug_log(f"🎯 [{symbol}] Block EMA: SL {round(lv['sl0'], 6) if lv['sl0'] is not None else 'aus (erst ab TP1)'} | TP1 {round(lv['tps'][0], 6)} | TP2 {round(lv['tps'][1], 6)} | TP3 {round(lv['tps'][2], 6)} | End-TP {round(lv['final'], 6)}")
 
 
 async def bk_step(symbol):
@@ -354,7 +355,7 @@ def bk_plan_scan(h, l, c, ema, i0, d, lv, bp, nxt):
         prev = ema[j - 1]
         hi = a * h[j] + (1 - a) * prev if bp["hit"] == "ema" else h[j]
         lo = a * l[j] + (1 - a) * prev if bp["hit"] == "ema" else l[j]
-        if (long_ and lo <= sl) or (not long_ and hi >= sl):
+        if sl is not None and ((long_ and lo <= sl) or (not long_ and hi >= sl)):
             return j, ("SL" if stage == 0 else "BE" if stage == 1 else f"SL@TP{stage - 1}"), stage
         ext = hi if long_ else lo
         if (long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"]):
