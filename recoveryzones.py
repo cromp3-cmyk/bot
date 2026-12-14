@@ -275,7 +275,7 @@ def rz_run(ltf, htf, cfg, want_zones=False, sig_res=None):
     zones = []
     buy, sell = [False] * nl, [False] * nl
     hold_l, hold_s = [False] * nl, [False] * nl
-    sig_info, tgt = {}, {}
+    sig_info, tgt, slref = {}, {}, {}
     z_hist = {}
     st = {"a": Sh["atr"][0], "clk": 0.0}
     atr_h = Sh["atr"]
@@ -451,7 +451,7 @@ def rz_run(ltf, htf, cfg, want_zones=False, sig_res=None):
         st["a"] = atr_h[jp - 1] if jp > 0 else atr_h[0]
         pend = []
         ev_buy = ev_sell = ev_hb = ev_hs = False
-        sig_recl = {1: False, -1: False}
+        sl_loc = {}
         for z in zones:
             if z.dead:
                 continue
@@ -468,6 +468,7 @@ def rz_run(ltf, htf, cfg, want_zones=False, sig_res=None):
                     rec_ = bool(z.sig_recl)
                     ok_ = (p["trade_recl"] if rec_ else p["trade_rej"]) and (p["strong_min"] <= 0 or z.sig_sc >= p["strong_min"])
                     if ok_:
+                        sl_loc.setdefault(pre_dir, min(z.bot, z.t_ext) if pre_dir == 1 else max(z.top, z.t_ext))
                         if pre_dir == 1:
                             ev_buy = True
                         else:
@@ -479,6 +480,7 @@ def rz_run(ltf, htf, cfg, want_zones=False, sig_res=None):
                     else:
                         ev_hs = True
                     if p["trade_hold"]:
+                        sl_loc.setdefault(pre_dir, min(z.bot, z.t_ext) if pre_dir == 1 else max(z.top, z.t_ext))
                         if pre_dir == 1:
                             ev_buy = True
                         else:
@@ -503,6 +505,10 @@ def rz_run(ltf, htf, cfg, want_zones=False, sig_res=None):
         if li >= 0 and li >= (0 if same else sig_warm) and clk >= warm:
             buy[li], sell[li] = ev_buy, ev_sell
             hold_l[li], hold_s[li] = ev_hb, ev_hs
+            if ev_buy and not ev_sell and 1 in sl_loc:
+                slref[(li, 1)] = sl_loc[1]
+            if ev_sell and not ev_buy and -1 in sl_loc:
+                slref[(li, -1)] = sl_loc[-1]
             if ev_buy and not ev_sell:       # naechste Gegenzone (Supply ueber dem Kurs): ihr naher Rand ist das Ziel
                 cand = [z.bot for z in zones if z.dir == -1 and z.bot > c[i]]
                 if cand:
@@ -514,7 +520,7 @@ def rz_run(ltf, htf, cfg, want_zones=False, sig_res=None):
         elif li >= 0:
             sig_info.pop((li, 1), None)
             sig_info.pop((li, -1), None)
-    out = {"buy": buy, "sell": sell, "hold_l": hold_l, "hold_s": hold_s, "sig_info": sig_info, "tgt": tgt, "params": p, "n_zones": len(zones)}
+    out = {"buy": buy, "sell": sell, "hold_l": hold_l, "hold_s": hold_s, "sig_info": sig_info, "tgt": tgt, "slref": slref, "params": p, "n_zones": len(zones)}
     if want_zones:
         out["zones"] = [(z.dir, z.bot, z.top, z.score, z.born, z.phase, z.breaker) for z in zones]
         out["hist"] = [(zz.dir, zz.bot, zz.top, st_ms, en_ms, zz.breaker) for zz, st_ms, en_ms in z_hist.values()]
@@ -530,6 +536,27 @@ def rz_ladder(direction, entry, target, tp1_pct):
         return []
     tp1 = entry + (target - entry) / 2.0
     return [[tp1, max(1.0, min(100.0, float(tp1_pct)))], [target, 100.0]]
+
+
+def rz_sl_zone_on(cfg):
+    return str(cfg.get("rz_sl_mode", "usd")) == "zone"
+
+
+def rz_zone_sl(direction, entry, ref, buf_pct):
+    """SL hinter der Zone bzw. dem Sweep: Long unter dem tiefsten Punkt des Tests (Sweep-Tief oder ferner Zonenrand), Short darueber; + Puffer in %.
+    None, wenn das hinter dem Einstieg liegt (dann gilt kein Zonen-SL)."""
+    if ref is None:
+        return None
+    w = max(0.0, buf_pct) / 100.0
+    if direction == "long":
+        px = ref * (1 - w)
+        return px if px < entry else None
+    px = ref * (1 + w)
+    return px if px > entry else None
+
+
+def rp_sl_buf(cfg):
+    return max(0.0, _f(cfg, "rz_sl_buf_pct", 0.05))
 
 
 def rz_zone_tp_on(cfg):
@@ -661,7 +688,7 @@ async def rz_step(symbol):
                 key = (ts[-1], htf[0][-1] if htf else 0, _rz_key(cfg))
                 if cache is None or cache.get("key") != key:
                     r = await asyncio.to_thread(rz_run, ltf, htf, cfg)
-                    cache = {"key": key, "ts": ts, "c": c, "buy": r["buy"], "sell": r["sell"], "info": r["sig_info"], "tgt": r["tgt"], "n_zones": r["n_zones"], "zres": zres}
+                    cache = {"key": key, "ts": ts, "c": c, "buy": r["buy"], "sell": r["sell"], "info": r["sig_info"], "tgt": r["tgt"], "slref": r["slref"], "n_zones": r["n_zones"], "zres": zres}
                     _RZ_CACHE[symbol] = cache
     if cache is None:
         return
@@ -685,6 +712,7 @@ async def rz_step(symbol):
         sc, recl = cache["info"].get((i, 1 if tri == "long" else -1), (0.0, False))
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
         st["rz_target"] = cache["tgt"].get((i, 1 if tri == "long" else -1))
+        st["rz_sl_ref"] = cache["slref"].get((i, 1 if tri == "long" else -1))
         G.debug_log(f"🧩 [{symbol}] Recovery Zones: {'BESTÄTIGTER HOLD' if recl == 'hold' else 'SWEEP RECLAIM' if recl else 'REJECTION'} {sc:.1f} an {'Demand' if tri == 'long' else 'Supply'}-Zone -> {tri.upper()}-Signal @ {px}"
                     + (f" (Gegenzone bei {round(st['rz_target'], 6)})" if st.get("rz_target") else " (keine Gegenzone in Sicht)"))
         await G._ea_signal(symbol, tri, False, False, px, None, "Kerzenschluss")
@@ -719,7 +747,8 @@ async def run_rz_backtest(symbol, cfg, days, exclude_top_n=1):
     sig = (r["buy"], r["sell"], None, [False] * n, [False] * n, None, None)
     tp_on = rz_zone_tp_on(cfg)
     lv_fn = (lambda direction, price, i: rz_ladder(direction, price, r["tgt"].get((i, 1 if direction == "long" else -1)), rp_tp1(cfg))) if tp_on else None
-    trades, counts = await asyncio.to_thread(G._ea_simulate, ltf, cfg, p, sig, None, lv_fn)
+    sl_fn = (lambda direction, price, i: rz_zone_sl(direction, price, r["slref"].get((i, 1 if direction == "long" else -1)), rp_sl_buf(cfg))) if rz_sl_zone_on(cfg) else None
+    trades, counts = await asyncio.to_thread(G._ea_simulate, ltf, cfg, p, sig, None, lv_fn, None, sl_fn)
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
     n_sig = (sum(r["buy"]), sum(r["sell"]))
     n_hold = (sum(r["hold_l"]), sum(r["hold_s"]))
@@ -732,7 +761,7 @@ async def run_rz_backtest(symbol, cfg, days, exclude_top_n=1):
         "note": f"{short_txt}STRONG RECOVERY ZONES: Zonen aus {'Pivots der ' + zres + '-Kerzen' if zres else 'Pivots'} (links {rp['left']}, rechts {rp['right']}, Seite: {rp['side']}), Signale auf {resolution}-Kerzen = Sweep-Reclaim oder Rejection an einer Zone "
                 f"(Zonen-Score ≥ {rp['sig_zone_min']:g}, Signal-Score ≥ {rp['sig_min']:g}, RSI-Filter {'an' if rp['rsi_on'] else 'aus'}). "
                 f"{n_sig[0]} Long-/{n_sig[1]} Short-Signale, {n_hold[0]}/{n_hold[1]} bestätigte Holds (◆). Einstieg zum Schlusskurs, Gegensignal wechselt die Richtung"
-                f"{', SL $' + format(p['sl_usd'], 'g') if p['sl_usd'] > 0 else ', kein SL'}{tp_txt}. "
+                f"{', SL hinter dem Sweep/der Zone (Puffer ' + format(rp_sl_buf(cfg), 'g') + ' %)' if rz_sl_zone_on(cfg) else ', SL $' + format(p['sl_usd'], 'g') if p['sl_usd'] > 0 else ', kein SL'}{tp_txt}. "
                 "SL/TP intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst). Pivot-Gleichstand und das Lookback-Limit des Pine (nur die letzten N Kerzen) sind nicht nachgebaut.",
         "signals_buy": counts["long"], "signals_sell": counts["short"],
         "stats": stats,

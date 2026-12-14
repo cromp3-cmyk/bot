@@ -1361,7 +1361,7 @@ def _ea_cfg(cfg):
     if cfg.get("entry_mode") == "recovery_zones":      # Strong Recovery Zones: Signal bei Kerzenschluss, Gegensignal wechselt, SL/TP in $ (rz_*)
         c = dict(cfg)
         c.update({
-            "ea_resolution": cfg.get("rz_resolution", "5m"), "ea_alternate": cfg.get("rz_alternate", "false"), "ea_sl_usd": cfg.get("rz_sl_usd", 0),
+            "ea_resolution": cfg.get("rz_resolution", "5m"), "ea_alternate": cfg.get("rz_alternate", "false"), "ea_sl_usd": 0 if str(cfg.get("rz_sl_mode", "usd")) == "zone" else cfg.get("rz_sl_usd", 0),
             "ea_tp_usd": 0 if str(cfg.get("rz_zone_tp", "true")).lower() in ("1", "true", "yes", "on") else cfg.get("rz_tp_usd", 0),
             "ea_tp1_pct": cfg.get("rz_tp1_pct", 50), "ea_be_plus_usd_rz": cfg.get("rz_be_plus_usd", 0),
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_mode": "flip", "ea_direction": "both", "ea_exit_deg": 0,
@@ -1651,7 +1651,14 @@ def _ea_set_levels(st, cfg, target, price):
     st["ea_sl_price"], st["ea_tp_price"] = _gb_levels(target, entry, size, p)
     lad = _gb_ladder(target, entry, size, p)
     if cfg.get("entry_mode") == "recovery_zones":
-        from recoveryzones import rz_ladder, rz_zone_tp_on, rp_tp1
+        from recoveryzones import rz_ladder, rz_zone_tp_on, rp_tp1, rz_sl_zone_on, rz_zone_sl, rp_sl_buf
+        if rz_sl_zone_on(cfg):
+            sl_z = rz_zone_sl(target, entry, st.get("rz_sl_ref"), rp_sl_buf(cfg))
+            if sl_z is not None:
+                st["ea_sl_price"] = sl_z
+                debug_log(f"🛡️ Recovery Zones SL hinter dem Sweep/der Zone: {round(sl_z, 6)}")
+            else:
+                debug_log("🛡️ Recovery Zones: Zonen-SL liegt hinter dem Einstieg - kein SL für diesen Trade")
         if rz_zone_tp_on(cfg):
             lad = rz_ladder(target, entry, st.get("rz_target"), rp_tp1(cfg))
             st["ea_tp_price"] = None
