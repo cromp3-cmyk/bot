@@ -14,7 +14,7 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_sl0_on": "true", "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_sl0_on": "true", "bk_skip_past": "false", "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
 # Boersen-Eroeffnungen (Ortszeit, Zeitzone): kein neuer Trade X Min. davor/danach. Sommer-/Winterzeit wird ueber die Zeitzone beruecksichtigt.
 BK_MARKETS = {"New York": ("America/New_York", 9, 30), "Asien (Tokio)": ("Asia/Tokyo", 9, 0), "Australien (Sydney)": ("Australia/Sydney", 10, 0), "London": ("Europe/London", 8, 0)}
@@ -50,7 +50,7 @@ def bk_params(cfg):
     p = G._gb_params(gcfg)
     bp = {"yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
           "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
-          "sl0": _flag(cfg, "bk_sl0_on"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
+          "sl0": _flag(cfg, "bk_sl0_on"), "skip": _flag(cfg, "bk_skip_past", "false"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
           "nt": [m for m, k in BK_MARKETS_CFG if _flag(cfg, k)], "nt_b": max(0.0, _num(cfg, "bk_nt_before", 15)), "nt_a": max(0.0, _num(cfg, "bk_nt_after", 15)),
           "hit": "price" if cfg.get("bk_hit_mode", "ema") == "price" else "ema", "a": 2.0 / (p["ema"] + 1)}
     return p, bp
@@ -74,6 +74,11 @@ def bk_blocked(t0_ms, t1_ms, bp):
             if t0_ms <= op + bp["nt_a"] * 60000.0 and t1_ms >= op - bp["nt_b"] * 60000.0:
                 return name
     return None
+
+
+def _past_tp1(direction, entry, lv):
+    """Liegt der Einstiegskurs schon auf oder hinter TP1?"""
+    return lv is not None and ((direction == "long" and entry >= lv["tps"][0]) or (direction == "short" and entry <= lv["tps"][0]))
 
 
 def bk_levels(direction, line, bp):
@@ -174,6 +179,8 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
             continue
         if bp["nt"] and bk_blocked(ts[i], ts[i] + res_ms, bp):
             continue                        # Sperrzeit um eine Boersen-Eroeffnung: kein neuer Trade / kein Flip
+        if bp["skip"] and lines[i] is not None and _past_tp1(tri, price, bk_levels(tri, lines[i], bp)):
+            continue                        # Einstieg liegt schon hinter TP1: Signal uebersprungen
         if pos is not None:
             G._bt_close_trade(trades, pos["dir"], pos["entry"], price, pos["size"], i, pos["i"], "BK-FLIP", ts=ts)
         pos = open_pos(tri, price, i)
@@ -198,6 +205,14 @@ async def run_bk_backtest(symbol, cfg, days, exclude_top_n=1):
     ts = candles[0]
     buy, sell, px, lines = await asyncio.to_thread(bk_signals, candles[2], candles[3], candles[4], p, bp)
     trades = bk_simulate(candles, cfg, buy, sell, px, lines, warm, p, bp)
+    n_sig = n_past = 0
+    for i in range(warm, len(buy)):
+        if buy[i] != sell[i] and lines[i] is not None:
+            d_ = "long" if buy[i] else "short"
+            n_sig += 1
+            if _past_tp1(d_, px[i] if (px is not None and px[i] is not None) else candles[4][i], bk_levels(d_, lines[i], bp)):
+                n_past += 1
+    skip_txt = f" Einstieg schon hinter TP1: bei {n_past} von {n_sig} Signalen ({(100.0 * n_past / n_sig) if n_sig else 0:.0f} %) - " + ("diese wurden übersprungen." if bp["skip"] else "Option „überspringen“ ist aus.")
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
     stats["gross_profit_usd"] = round(sum(t["pnl"] for t in trades if t["pnl"] > 0), 2)     # Summe aller Gewinne
     stats["gross_loss_usd"] = round(sum(t["pnl"] for t in trades if t["pnl"] < 0), 2)       # Summe aller Verluste
@@ -207,7 +222,7 @@ async def run_bk_backtest(symbol, cfg, days, exclude_top_n=1):
         "requested_days": days, "actual_days_covered": round(usable_days, 1),
         "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
         "note": f"Block EMA Staffel ({'gelb' if bp['yellow'] else 'grün'}, EMA {bp['ema']}, {'sofort' if bp['instant'] else 'Kerzenschluss'}); "
-                f"Treffer: {'EMA berührt die Linie' if bp['hit'] == 'ema' else 'Kurs (Hoch/Tief)'}; SL: Zone → Einstieg → TP1 → TP2, End-TP = nächste grüne Zone. Teilverkauf bei TP1/TP2/TP3: {bp['pcts'][0]:g}/{bp['pcts'][1]:g}/{bp['pcts'][2]:g} % der Position, Rest am End-TP.",
+                f"Treffer: {'EMA berührt die Linie' if bp['hit'] == 'ema' else 'Kurs (Hoch/Tief)'}; SL: Zone → Einstieg → TP1 → TP2, End-TP = nächste grüne Zone. Teilverkauf bei TP1/TP2/TP3: {bp['pcts'][0]:g}/{bp['pcts'][1]:g}/{bp['pcts'][2]:g} % der Position, Rest am End-TP." + skip_txt,
         "signals_buy": sum(buy[warm:]), "signals_sell": sum(sell[warm:]),
         "stats": stats,
         "stats_long": G.summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
@@ -277,6 +292,9 @@ async def _bk_enter(symbol, tri, price, line, bp, G, how):
     st = b["state"]
     lv = bk_levels(tri, line, bp) if line is not None else None
     pos = st["position"]
+    if pos != tri and bp["skip"] and _past_tp1(tri, price, lv):
+        G.debug_log(f"⏭️ [{symbol}] Block EMA: {tri.upper()}-Signal übersprungen - Kurs {round(price, 6)} liegt schon hinter TP1 ({round(lv['tps'][0], 6)})")
+        return
     if pos != tri and bp["nt"]:
         nm_ = bk_blocked(time.time() * 1000.0, time.time() * 1000.0, bp)
         if nm_:
@@ -447,6 +465,9 @@ async def bk_chart_payload(symbol, cfg, tf):
         markers.append({"time": ts[i] // 1000, "kind": d, "price": entry, "text": "BUY" if d == "long" else "SELL"})
         lv = bk_levels(d, lines[i], bp) if lines[i] is not None else None
         if not lv:
+            continue
+        if bp["skip"] and _past_tp1(d, entry, lv):
+            markers.append({"time": ts[i] // 1000, "kind": "bk_sl", "dir": d, "price": entry, "text": "übersprungen"})
             continue
         lv["entry"] = entry
         nxt = next((j for j in sig[k + 1:] if (buy[j] if d == "short" else sell[j])), m - 1)
