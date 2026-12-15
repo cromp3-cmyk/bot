@@ -14,7 +14,7 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_trigger": "ema", "bk_sl0_on": "true", "bk_skip_past": "false", "bk_real_entry": "true", "bk_invert": "false", "bk_inv_sl_mult": 1.0, "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_trigger": "ema", "bk_sl0_on": "true", "bk_skip_past": "false", "bk_real_entry": "true", "bk_invert": "false", "bk_be_min": 0, "bk_exec": "touch", "bk_inv_sl_mult": 1.0, "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
 # Boersen-Eroeffnungen (Ortszeit, Zeitzone): kein neuer Trade X Min. davor/danach. Sommer-/Winterzeit wird ueber die Zeitzone beruecksichtigt.
 BK_MARKETS = {"New York": ("America/New_York", 9, 30), "Asien (Tokio)": ("Asia/Tokyo", 9, 0), "Australien (Sydney)": ("Australia/Sydney", 10, 0), "London": ("Europe/London", 8, 0)}
@@ -55,7 +55,7 @@ def bk_params(cfg):
     inv = _flag(cfg, "bk_invert", "false")
     if inv:
         p["width"] = -p["width"]          # Signal-Mathematik spiegeln: BUY = EMA kreuzt die UNTERE Zonenkante nach oben, SELL = die OBERE Kante nach unten
-    bp = {"inv": inv, "inv_sl": max(0.0, _num(cfg, "bk_inv_sl_mult", 1.0)), "yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
+    bp = {"be_min": max(0.0, _num(cfg, "bk_be_min", 0)), "exec_close": cfg.get("bk_exec", "touch") == "close", "inv": inv, "inv_sl": max(0.0, _num(cfg, "bk_inv_sl_mult", 1.0)), "yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
           "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
           "sl0": _flag(cfg, "bk_sl0_on"), "skip": _flag(cfg, "bk_skip_past", "false"), "gap": _flag(cfg, "bk_real_entry", "true"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
           "nt": [m for m, k in BK_MARKETS_CFG if _flag(cfg, k)], "nt_b": max(0.0, _num(cfg, "bk_nt_before", 15)), "nt_a": max(0.0, _num(cfg, "bk_nt_after", 15)),
@@ -115,6 +115,13 @@ def _be_px(direction, entry, size, plus_usd):
     return entry
 
 
+def _sl_now(stage, tbe, entry, lv, be):
+    """SL-Stand: wie _sl_after, aber vor TP1 nach der Zeit-Regel (tbe) schon auf dem Einstieg (+ Aufschlag)."""
+    if stage == 0 and tbe:
+        return be
+    return _sl_after(stage, entry, lv, be)
+
+
 def _sl_after(stage, entry, lv, be=None):
     """SL nach 'stage' erreichten TPs: 0 = Zonen-SL, 1 = Einstieg (+ kleiner Aufschlag), 2 = TP1, 3 = TP2."""
     return lv["sl0"] if stage == 0 else (be if be is not None else entry) if stage == 1 else lv["tps"][stage - 2]
@@ -164,29 +171,34 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
     for i in range(max(start_i, 1), n):
         if pos is not None and pos["i"] < i and pos["lv"]:
             prev = ema[i - 1]
-            hi = a * h[i] + (1 - a) * prev if ema_mode else h[i]
-            lo = a * l[i] + (1 - a) * prev if ema_mode else l[i]
+            cm = bp["exec_close"]                          # TP/SL nur bei Kerzenschluss: der Schlusskurs ersetzt Hoch/Tief
+            hv, lw = (c[i], c[i]) if cm else (h[i], l[i])
+            hi = a * hv + (1 - a) * prev if ema_mode else hv
+            lo = a * lw + (1 - a) * prev if ema_mode else lw
             d, lv, e = pos["dir"], pos["lv"], pos["entry"]
             long_ = d == "long"
+            if bp["be_min"] > 0 and pos["stage"] == 0 and not pos.get("tbe") and ts[i] - ts[pos["i"]] >= bp["be_min"] * 60000.0 and ((c[i - 1] >= e) if long_ else (c[i - 1] <= e)):
+                pos["tbe"] = True                          # Zeit-Regel: nach X Minuten (und im Plus) SL auf den Einstieg
+                pos["sl"] = _be_px(d, e, pos["size"], bp["be_plus"])
             if pos["sl"] is not None and ((long_ and lo <= pos["sl"]) or (not long_ and hi >= pos["sl"])):
-                nm = "SL" if pos["stage"] == 0 else "BREAKEVEN" if pos["stage"] == 1 else f"SL-TP{pos['stage'] - 1}"
-                G._bt_close_trade(trades, d, e, pos["sl"], pos["size"], i, pos["i"], "BK-" + nm, ts=ts)
+                nm = ("BREAKEVEN" if pos.get("tbe") else "SL") if pos["stage"] == 0 else "BREAKEVEN" if pos["stage"] == 1 else f"SL-TP{pos['stage'] - 1}"
+                G._bt_close_trade(trades, d, e, (c[i] if cm else pos["sl"]), pos["size"], i, pos["i"], "BK-" + nm, ts=ts)
                 pos = None
             else:
                 ext = hi if long_ else lo
-                pok = (h[i] >= e) if long_ else (l[i] <= e)      # ein TP wird nie im Minus ausgefuehrt: der Kurs muss mindestens den Einstieg erreichen
+                pok = (hv >= e) if long_ else (lw <= e)      # ein TP wird nie im Minus ausgefuehrt: der Kurs muss mindestens den Einstieg erreichen
                 if pok and ((long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"])):
-                    G._bt_close_trade(trades, d, e, (max(lv["final"], e) if long_ else min(lv["final"], e)), pos["size"], i, pos["i"], "BK-TP", ts=ts)   # lag der Kurs beim Einstieg schon jenseits des Ziels, wird zum Einstiegskurs (nicht schlechter) ausgefuehrt
+                    G._bt_close_trade(trades, d, e, (c[i] if cm else (max(lv["final"], e) if long_ else min(lv["final"], e))), pos["size"], i, pos["i"], "BK-TP", ts=ts)   # lag der Kurs beim Einstieg schon jenseits des Ziels, wird zum Einstiegskurs (nicht schlechter) ausgefuehrt
                     pos = None
                 else:
                     while pok and pos["stage"] < 3 and ((long_ and ext >= lv["tps"][pos["stage"]]) or (not long_ and ext <= lv["tps"][pos["stage"]])):
                         k = pos["stage"]
                         cs = min(pos["size"], pos["size0"] * bp["pcts"][k] / 100.0)
                         if cs > 0:
-                            G._bt_close_trade(trades, d, e, (max(lv["tps"][k], e) if long_ else min(lv["tps"][k], e)), cs, i, pos["i"], f"BK-TP{k + 1}", ts=ts)
+                            G._bt_close_trade(trades, d, e, (c[i] if cm else (max(lv["tps"][k], e) if long_ else min(lv["tps"][k], e))), cs, i, pos["i"], f"BK-TP{k + 1}", ts=ts)
                             pos["size"] -= cs
                         pos["stage"] += 1
-                    pos["sl"] = _sl_after(pos["stage"], e, lv, _be_px(d, e, pos["size"], bp["be_plus"]))
+                    pos["sl"] = _sl_now(pos["stage"], pos.get("tbe"), e, lv, _be_px(d, e, pos["size"], bp["be_plus"]))
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         if tri is None:
             continue
@@ -276,7 +288,7 @@ async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G, bp_
     long_ = pos_dir == "long"
     lv, e = lvs["lv"], lvs["entry"]
     if lvs["sl"] is not None and ((long_ and m <= lvs["sl"]) or (not long_ and m >= lvs["sl"])):
-        nm = "SL" if lvs["stage"] == 0 else "BREAKEVEN" if lvs["stage"] == 1 else f"SL-TP{lvs['stage'] - 1}"
+        nm = ("BREAKEVEN" if lvs.get("tbe") else "SL") if lvs["stage"] == 0 else "BREAKEVEN" if lvs["stage"] == 1 else f"SL-TP{lvs['stage'] - 1}"
         G.debug_log(f"🚪 [{symbol}] Block EMA {nm}: {pos_dir.upper()} @ {price} (SL {round(lvs['sl'], 6)}, {'EMA' if hit_ema else 'Kurs'} {round(m, 6)})")
         await G.execute_exit(symbol, price, "BK-" + nm)
         if st["position"] is None:
@@ -305,7 +317,7 @@ async def _bk_exit_check(symbol, st, price, a, prev_ema, hit_ema, run_id, G, bp_
         moved = True
         G.debug_log(f"📡 [{symbol}] Block EMA TP{lvs['stage']} erreicht ({round(lv['tps'][lvs['stage'] - 1], 6)}) - SL → {'Einstieg' if lvs['stage'] == 1 else 'TP' + str(lvs['stage'] - 1)}")
     if moved:
-        lvs["sl"] = _sl_after(lvs["stage"], e, lv, _be_px(pos_dir, e, st.get("total_coin_size") or 0, bp_plus))
+        lvs["sl"] = _sl_now(lvs["stage"], lvs.get("tbe"), e, lv, _be_px(pos_dir, e, st.get("total_coin_size") or 0, bp_plus))
         _set_dash(st, lvs, lv)
 
 
@@ -337,7 +349,7 @@ async def _bk_enter(symbol, tri, price, line, bp, G, how):
     if st["position"] is not None:
         entry = st.get("avg_entry_price") or price
         run_id = st.get("bk_run_id")
-        st["bk_lv"] = {"lv": lv, "entry": entry, "stage": 0, "sl": lv["sl0"], "run_id": run_id, "rem": 100.0}
+        st["bk_lv"] = {"lv": lv, "entry": entry, "stage": 0, "sl": lv["sl0"], "run_id": run_id, "rem": 100.0, "t0": time.time()}
         _set_dash(st, st["bk_lv"], lv)
         G.debug_log(f"🎯 [{symbol}] Block EMA: SL {round(lv['sl0'], 6) if lv['sl0'] is not None else 'aus (erst ab TP1)'} | TP1 {round(lv['tps'][0], 6)} | TP2 {round(lv['tps'][1], 6)} | TP3 {round(lv['tps'][2], 6)} | End-TP {round(lv['final'], 6)}")
 
@@ -390,7 +402,15 @@ async def bk_step(symbol):
     run_id = ts[-1] + res_s * 1000                     # Kennung der laufenden Kerze
     st["bk_run_id"] = run_id
     if st["position"] is not None:
-        await _bk_exit_check(symbol, st, price, bp["a"], ema[-1], bp["hit"] == "ema", run_id, G, bp["pcts"], bp["be_plus"])
+        lvz = st.get("bk_lv")
+        if lvz and bp["be_min"] > 0 and lvz["stage"] == 0 and not lvz.get("tbe") and price is not None and now - lvz.get("t0", now) >= bp["be_min"] * 60.0 \
+                and ((price >= lvz["entry"]) if st["position"] == "long" else (price <= lvz["entry"])):
+            lvz["tbe"] = True                                   # Zeit-Regel: nach X Minuten (und im Plus) SL auf den Einstieg
+            lvz["sl"] = _be_px(st["position"], lvz["entry"], st.get("total_coin_size") or 0, bp["be_plus"])
+            _set_dash(st, lvz, lvz["lv"])
+            G.debug_log(f"⏱️ [{symbol}] Block EMA: nach {bp['be_min']:g} Min. im Plus - SL auf Einstieg {round(lvz['sl'], 6)}")
+        if not bp["exec_close"]:
+            await _bk_exit_check(symbol, st, price, bp["a"], ema[-1], bp["hit"] == "ema", run_id, G, bp["pcts"], bp["be_plus"])
     elif st.get("bk_lv"):
         st["bk_lv"] = None
     if price is None:
@@ -412,6 +432,10 @@ async def bk_step(symbol):
     last = st.get("bk_seen")
     if last is None or ts[-1] > last:
         st["bk_seen"] = ts[-1]
+        lvc = st.get("bk_lv")
+        if bp["exec_close"] and last is not None and st["position"] is not None and lvc and lvc.get("run_id") != ts[-1] and len(ema) > 1:
+            # TP/SL nur bei Kerzenschluss: die gerade geschlossene Kerze (nicht die Einstiegskerze) mit ihrem Schlusskurs pruefen
+            await _bk_exit_check(symbol, st, c[-1], bp["a"], ema[-2], bp["hit"] == "ema", None, G, bp["pcts"], bp["be_plus"])
         if last is None:
             G.debug_log(f"🟢 [{symbol}] Block EMA gestartet ({resolution}, {'gelb' if bp['yellow'] else 'grün'}, EMA {bp['ema']}, Treffer: {bp['hit']}) - wartet auf das nächste Signal")
             return
@@ -437,23 +461,28 @@ def bk_plan_scan(h, l, c, ema, i0, d, lv, bp, nxt, size=0.0):
     sl = lv["sl0"]
     ev = []
     m = len(c)
+    cm, tbe = bp["exec_close"], False
     for j in range(i0 + 1, m):
         prev = ema[j - 1]
-        hi = a * h[j] + (1 - a) * prev if bp["hit"] == "ema" else h[j]
-        lo = a * l[j] + (1 - a) * prev if bp["hit"] == "ema" else l[j]
+        hv, lw = (c[j], c[j]) if cm else (h[j], l[j])
+        hi = a * hv + (1 - a) * prev if bp["hit"] == "ema" else hv
+        lo = a * lw + (1 - a) * prev if bp["hit"] == "ema" else lw
+        if bp["be_min"] > 0 and stage == 0 and not tbe and (j - i0) * bp.get("res_ms", 60000.0) >= bp["be_min"] * 60000.0 and ((c[j - 1] >= e) if long_ else (c[j - 1] <= e)):
+            tbe = True
+            sl = _be_px(d, e, size, bp["be_plus"])
         if sl is not None and ((long_ and lo <= sl) or (not long_ and hi >= sl)):
-            txt = "SL" if stage == 0 else "BE" if stage == 1 else f"SL@TP{stage - 1}"
-            ev.append((j, txt, sl, "sl"))
+            txt = ("BE" if tbe else "SL") if stage == 0 else "BE" if stage == 1 else f"SL@TP{stage - 1}"
+            ev.append((j, txt, (c[j] if cm else sl), "sl"))
             return j, txt, ev
         ext = hi if long_ else lo
-        pok = (h[j] >= e) if long_ else (l[j] <= e)
+        pok = (hv >= e) if long_ else (lw <= e)
         if pok and ((long_ and ext >= lv["final"]) or (not long_ and ext <= lv["final"])):
-            ev.append((j, "End-TP", (max(lv["final"], e) if long_ else min(lv["final"], e)), "tp"))
+            ev.append((j, "End-TP", (c[j] if cm else (max(lv["final"], e) if long_ else min(lv["final"], e))), "tp"))
             return j, "End-TP", ev
         while pok and stage < 3 and ((long_ and ext >= lv["tps"][stage]) or (not long_ and ext <= lv["tps"][stage])):
-            ev.append((j, f"TP{stage + 1}", (max(lv["tps"][stage], e) if long_ else min(lv["tps"][stage], e)), "tp"))
+            ev.append((j, f"TP{stage + 1}", (c[j] if cm else (max(lv["tps"][stage], e) if long_ else min(lv["tps"][stage], e))), "tp"))
             stage += 1
-        sl = _sl_after(stage, e, lv, _be_px(d, e, size * max(0.0, 1.0 - sum(bp["pcts"][:stage]) / 100.0) if stage else size, bp["be_plus"]))
+        sl = _sl_now(stage, tbe, e, lv, _be_px(d, e, size * max(0.0, 1.0 - sum(bp["pcts"][:stage]) / 100.0) if stage else size, bp["be_plus"]))
         if j >= nxt:
             ev.append((j, "Gegensignal", c[j], "sl"))
             return j, "Gegensignal", ev
@@ -465,6 +494,7 @@ async def bk_chart_payload(symbol, cfg, tf):
     from hosskombi import hk_fetch_vol
     p, bp = bk_params(cfg)
     res_s = G._res_seconds(tf) if tf not in G.SUB_MINUTE_RESOLUTIONS else G.SUB_MINUTE_RESOLUTIONS[tf]
+    bp["res_ms"] = res_s * 1000.0
     data = await hk_fetch_vol(symbol, tf, 1000, res_s, cfg.get("binance_market_type", "spot"))
     if not data or len(data[4]) < G._gb_warm(p) + 5:
         return None
