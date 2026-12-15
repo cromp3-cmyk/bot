@@ -14,7 +14,7 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_trigger": "ema", "bk_sl0_on": "true", "bk_skip_past": "false", "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_trigger": "ema", "bk_sl0_on": "true", "bk_skip_past": "false", "bk_real_entry": "true", "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
 # Boersen-Eroeffnungen (Ortszeit, Zeitzone): kein neuer Trade X Min. davor/danach. Sommer-/Winterzeit wird ueber die Zeitzone beruecksichtigt.
 BK_MARKETS = {"New York": ("America/New_York", 9, 30), "Asien (Tokio)": ("Asia/Tokyo", 9, 0), "Australien (Sydney)": ("Australia/Sydney", 10, 0), "London": ("Europe/London", 8, 0)}
@@ -54,7 +54,7 @@ def bk_params(cfg):
     p = G._gb_params(gcfg)
     bp = {"yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
           "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
-          "sl0": _flag(cfg, "bk_sl0_on"), "skip": _flag(cfg, "bk_skip_past", "false"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
+          "sl0": _flag(cfg, "bk_sl0_on"), "skip": _flag(cfg, "bk_skip_past", "false"), "gap": _flag(cfg, "bk_real_entry", "true"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
           "nt": [m for m, k in BK_MARKETS_CFG if _flag(cfg, k)], "nt_b": max(0.0, _num(cfg, "bk_nt_before", 15)), "nt_a": max(0.0, _num(cfg, "bk_nt_after", 15)),
           "hit": "price" if (close_trig or cfg.get("bk_hit_mode", "ema") == "price") else "ema", "a": 2.0 / (p["ema"] + 1), "close": close_trig}
     return p, bp
@@ -120,6 +120,15 @@ def _sl_after(stage, entry, lv, be=None):
 # ============================================================================
 # SIGNALE
 # ============================================================================
+def _entry_px(d, px, o, c, bp):
+    """Einstiegskurs im Backtest. Mit 'realistisch' (bk_real_entry) fuellt eine Kerze, die schon jenseits der Linie eroeffnet (Luecke), zum Eroeffnungskurs
+    (Long: max(Linie, Open), Short: min(Linie, Open)) - wie eine Stop-Order. Ohne: genau am Treffpunkt der EMA (optimistisch)."""
+    p0 = px if px is not None else c
+    if bp.get("gap") and px is not None and o is not None:
+        return max(p0, o) if d == "long" else min(p0, o)
+    return p0
+
+
 def bk_signals(h, l, c, p, bp):
     import greenblock as G
     if bp["instant"]:
@@ -135,7 +144,7 @@ def bk_signals(h, l, c, p, bp):
 # ============================================================================
 def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
     import greenblock as G
-    ts, h, l, c = candles[0], candles[2], candles[3], candles[4]
+    ts, o_, h, l, c = candles[0], candles[1], candles[2], candles[3], candles[4]
     n = len(c)
     margin, leverage = cfg["margin"], cfg["leverage"]
     a = bp["a"]
@@ -178,7 +187,7 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         if tri is None:
             continue
-        price = px[i] if (px is not None and px[i] is not None) else c[i]
+        price = _entry_px(tri, px[i] if px is not None else None, o_[i], c[i], bp)
         if pos is not None and pos["dir"] == tri:
             continue
         if bp["nt"] and bk_blocked(ts[i], ts[i] + res_ms, bp):
@@ -214,7 +223,7 @@ async def run_bk_backtest(symbol, cfg, days, exclude_top_n=1):
         if buy[i] != sell[i] and lines[i] is not None:
             d_ = "long" if buy[i] else "short"
             n_sig += 1
-            if _past_tp1(d_, px[i] if (px is not None and px[i] is not None) else candles[4][i], bk_levels(d_, lines[i], bp)):
+            if _past_tp1(d_, _entry_px(d_, px[i] if px is not None else None, candles[1][i], candles[4][i], bp), bk_levels(d_, lines[i], bp)):
                 n_past += 1
     skip_txt = f" Einstieg schon hinter TP1: bei {n_past} von {n_sig} Signalen ({(100.0 * n_past / n_sig) if n_sig else 0:.0f} %) - " + ("diese wurden übersprungen." if bp["skip"] else "Option „überspringen“ ist aus.")
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
@@ -471,7 +480,7 @@ async def bk_chart_payload(symbol, cfg, tf):
         if bp["nt"] and bk_blocked(ts[i], ts[i] + res_s * 1000, bp):
             continue
         last_dir = d
-        entry = px[i] if (px is not None and px[i] is not None) else c[i]
+        entry = _entry_px(d, px[i] if px is not None else None, o[i], c[i], bp)
         markers.append({"time": ts[i] // 1000, "kind": d, "price": entry, "text": "BUY" if d == "long" else "SELL"})
         lv = bk_levels(d, lines[i], bp) if lines[i] is not None else None
         if not lv:
