@@ -14,7 +14,7 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_trigger": "ema", "bk_sl0_on": "true", "bk_skip_past": "false", "bk_real_entry": "true", "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_trigger": "ema", "bk_sl0_on": "true", "bk_skip_past": "false", "bk_real_entry": "true", "bk_invert": "false", "bk_inv_sl_mult": 1.0, "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
 # Boersen-Eroeffnungen (Ortszeit, Zeitzone): kein neuer Trade X Min. davor/danach. Sommer-/Winterzeit wird ueber die Zeitzone beruecksichtigt.
 BK_MARKETS = {"New York": ("America/New_York", 9, 30), "Asien (Tokio)": ("Asia/Tokyo", 9, 0), "Australien (Sydney)": ("Australia/Sydney", 10, 0), "London": ("Europe/London", 8, 0)}
@@ -52,7 +52,10 @@ def bk_params(cfg):
         gcfg["gb_ema_len"] = 1
         gcfg["gb_instant"] = False
     p = G._gb_params(gcfg)
-    bp = {"yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
+    inv = _flag(cfg, "bk_invert", "false")
+    if inv:
+        p["width"] = -p["width"]          # Signal-Mathematik spiegeln: BUY = EMA kreuzt die UNTERE Zonenkante nach oben, SELL = die OBERE Kante nach unten
+    bp = {"inv": inv, "inv_sl": max(0.0, _num(cfg, "bk_inv_sl_mult", 1.0)), "yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
           "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
           "sl0": _flag(cfg, "bk_sl0_on"), "skip": _flag(cfg, "bk_skip_past", "false"), "gap": _flag(cfg, "bk_real_entry", "true"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
           "nt": [m for m, k in BK_MARKETS_CFG if _flag(cfg, k)], "nt_b": max(0.0, _num(cfg, "bk_nt_before", 15)), "nt_a": max(0.0, _num(cfg, "bk_nt_after", 15)),
@@ -92,7 +95,7 @@ def bk_levels(direction, line, bp):
     div_s = 100.0 if bp["yellow"] else 10.0
     unit_s = G._unit(line, bp["fine"], div_s)
     half_s = 0.02 * unit_s * (bp["wy"] if bp["yellow"] else bp["wg"])
-    A = line - sg * half_s                                   # Mitte der durchbrochenen Zone
+    A = line + sg * half_s if bp.get("inv") else line - sg * half_s      # Mitte der Zone (normal: durchbrochen, gespiegelt: die gerade betretene)
     unit_g = G._unit(A, bp["fine"], 10.0)
     half_g = 0.02 * unit_g * bp["wg"]
     cs = G._gb_zone_centers(A, bp["fine"], 10.0)
@@ -102,7 +105,7 @@ def bk_levels(direction, line, bp):
         return None
     B = ahead[0]
     tps = [A + (B - A) * k / 4.0 for k in (1, 2, 3)]
-    return {"A": A, "B": B, "sl0": (A - sg * half_g) if bp["sl0"] else None, "tps": tps, "final": B - sg * half_g, "half_g": half_g}
+    return {"A": A, "B": B, "sl0": ((A - sg * (half_g + 2.0 * half_g * bp.get("inv_sl", 1.0))) if bp.get("inv") else (A - sg * half_g)) if bp["sl0"] else None, "tps": tps, "final": B - sg * half_g, "half_g": half_g}
 
 
 def _be_px(direction, entry, size, plus_usd):
