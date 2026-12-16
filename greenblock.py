@@ -549,6 +549,11 @@ async def gb_poll_loop(symbol):
                 await bk_step(symbol)
                 await asyncio.sleep(1.0)
                 continue
+            if cfg["entry_mode"] == "phenomenon":  # eigene Strategie "PHENOMENON V1" (phenomenon.py; Positionsverwaltung aus der EMA-Winkel-Engine)
+                from phenomenon import ph_step
+                await ph_step(symbol)
+                await asyncio.sleep(1.0)
+                continue
             if cfg["entry_mode"] == "recovery_zones":  # eigene Strategie "Strong Recovery Zones" (recoveryzones.py; Positionsverwaltung aus der EMA-Winkel-Engine)
                 from recoveryzones import rz_step
                 await rz_step(symbol)
@@ -1415,6 +1420,19 @@ def _ea_cfg(cfg):
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": cfg.get("rz_be_plus_usd", 0), "ea_be_deg": 0, "ea_be_half": "false", "ea_be_after_tp1": "true", "ea_tp_mode": "single",
         })
         return c
+    if cfg.get("entry_mode") == "phenomenon":        # PHENOMENON V1: Signal bei Kerzenschluss, Wechsel (flip) oder nur Signal mit SL/TP in $ (ph_*)
+        c = dict(cfg)
+        tm = str(cfg.get("ph_tp_mode", "single"))
+        c.update({
+            "ea_resolution": cfg.get("ph_resolution", "5m"), "ea_alternate": cfg.get("ph_alternate", "false"),
+            "ea_sl_usd": cfg.get("ph_sl_usd", 0), "ea_tp_usd": cfg.get("ph_tp_usd", 0), "ea_tp_mode": tm if tm in ("single", "partial") else "single",
+            "ea_tp1_usd": cfg.get("ph_tp1_usd", 5), "ea_tp2_usd": cfg.get("ph_tp2_usd", 10), "ea_tp3_usd": cfg.get("ph_tp3_usd", 15),
+            "ea_tp1_pct": cfg.get("ph_tp1_pct", 33), "ea_tp2_pct": cfg.get("ph_tp2_pct", 33),
+            "ea_be_trigger_usd": cfg.get("ph_be_usd", 0), "ea_be_plus_usd": cfg.get("ph_be_plus_usd", 0), "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "true",
+            "ea_exit_mode": "sltp_only" if str(cfg.get("ph_exit", "flip")) == "signal" else "flip", "ea_direction": cfg.get("ph_direction", "both"),
+            "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
+        })
+        return c
     if cfg.get("entry_mode") != "hoss_kombi":
         return cfg
     c = dict(cfg)
@@ -1437,7 +1455,7 @@ def _ea_params(cfg):
     hk = cfg.get("entry_mode") == "hoss_kombi"        # Hoss Kombi: TP1 = VWAP-Mittellinie, TP2 = gegenueberliegendes Band (statt $-TPs)
     return {
         "hk": hk,
-        "nm": "Hoss Kombi" if hk else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
+        "nm": "Hoss Kombi" if hk else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
         "ema": max(1, min(500, int(_fl(cfg, "ea_ema_len", 9)))),
         "lookback": max(1, min(100, int(_fl(cfg, "ea_lookback", 3)))),
         "factor": max(0.1, _fl(cfg, "ea_factor", 10.0)),
