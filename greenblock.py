@@ -769,7 +769,7 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
     trades = _gb_simulate(candles, cfg, buy, sell, warm, p, px, lines, wf)
     stats = summarize_backtest_trades(trades, exclude_top_n)
     usable_days = (ts[-1] - ts[warm]) / 86_400_000 if warm < len(ts) else 0
-    return {
+    result = {
         "symbol": symbol, "entry_mode": "green_block", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round(usable_days, 1),
         "candles_processed": len(ts) - warm, "candle_cap": max_candles, "cache_used": False,
@@ -780,6 +780,48 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
         "stats_short": summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
         "trades": trades,
     }
+    try:
+        result["chart"], result["chart_trades"] = bt_chart_for(candles, trades, p)
+    except Exception as e:      # der Chart ist nur Beigabe - ein Fehler darf den Backtest nicht kippen
+        debug_log(f"⚠️ Backtest-Chart nicht erstellt: {e}")
+    return result
+
+
+def bt_chart_for(candles, trades, p, label_ema=True, max_bars=5000):
+    """Chart-Daten fuer einen EMA-Block-Backtest: Kerzen (letzte max_bars), EMA-Linie, gruene Zonen im Kursbereich - und die Backtest-Trades
+    als Einstiegs-/Ausstiegs-Zeilen (chart_trades), damit der Chart nach einem Backtest NUR die Backtest-Trades zeigt (nicht die Live-Trades)."""
+    ts, o, h, l, c = candles[0], candles[1], candles[2], candles[3], candles[4]
+    n = len(c)
+    off = max(0, n - max_bars)
+    ema = _ema(c, p["ema"])
+    cs = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(off, n)]
+    boxes = []
+    lo_, hi_ = min(l[off:]), max(h[off:])
+    if hi_ > 0:
+        unit = _unit(hi_, p["fine"], p["div"])
+        half = 0.02 * unit * abs(p["width"])
+        t1, t2 = ts[off] // 1000, ts[n - 1] // 1000
+        k0, k1 = math.floor(lo_ / unit) - 1, math.ceil(hi_ / unit) + 1
+        if k1 - k0 <= 400:
+            for k in range(k0, k1 + 1):
+                for offs in (0.2, 0.8):
+                    lvl = (k + offs) * unit
+                    if lo_ - unit <= lvl <= hi_ + unit and lvl > 0:
+                        boxes.append({"kind": "long", "state": "open", "armed": False, "t1": t1, "t2": t2, "top": lvl + half, "bottom": lvl - half})
+    rows, seen = [], set()
+    for t in trades:
+        et, xi = t.get("entry_ts"), t.get("i")
+        if et is None or not isinstance(xi, int) or not (0 <= xi < n):
+            continue
+        key = (et, t["dir"])
+        if key not in seen:
+            seen.add(key)
+            rows.append({"dir": t["dir"], "exit": None, "entry_ts": et, "row_ts": et, "reason": "BUY" if t["dir"] == "long" else "SELL"})
+        rows.append({"dir": t["dir"], "exit": t.get("exit"), "entry_ts": et, "exit_ts": ts[xi], "pnl": t.get("pnl", 0.0), "reason": t.get("reason")})
+    chart = {"candles": cs, "wt1": [], "wt2": [], "markers": [], "levels": [], "boxes": boxes,
+             "gb_lines": ([{"key": "gb_ema", "label": f"EMA {p['ema']}", "data": [{"time": ts[i] // 1000, "value": round(ema[i], 8)} for i in range(off, n)]}] if (label_ema and p["ema"] > 1) else []),
+             "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": n}
+    return chart, rows
 
 
 # ============================================================================
