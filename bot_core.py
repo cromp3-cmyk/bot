@@ -10275,6 +10275,10 @@ async def handle_backtest(request):
         # "JSON.parse"-Fehler ab, statt die eigentliche Ursache anzuzeigen.
         debug_log(f"⚠️ [{symbol}] Backtest ({entry_mode}) fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
         return web.json_response({"error": f"Backtest fehlgeschlagen: {e}"}, status=500)
+    if isinstance(result, dict) and not result.get("error") and isinstance(result.get("stats"), dict) and result["stats"].get("gross_profit_usd") is None:
+        _tr = [t for t in (result.get("trades") or []) if isinstance(t, dict) and isinstance(t.get("pnl"), (int, float))]
+        result["stats"]["gross_profit_usd"] = round(sum(t["pnl"] for t in _tr if t["pnl"] > 0), 2)    # Summe aller Gewinne
+        result["stats"]["gross_loss_usd"] = round(sum(t["pnl"] for t in _tr if t["pnl"] < 0), 2)      # Summe aller Verluste
     if isinstance(result, dict) and not result.get("error"):
         try:
             extra = await asyncio.wait_for(_enrich_trade_excursions(symbol, cfg, result), timeout=25)
