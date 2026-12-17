@@ -76,6 +76,7 @@ def _gb_params(cfg):
         # "Immer im Trade": jedes Kreuzen zaehlt als Signal (sonst bliebe man nach einem SL-Wechsel gegen den Trend stehen, weil gleiche Signale unterdrueckt werden)
         "only_flip": bool(cfg.get("gb_only_flip", True)) and cfg.get("gb_always_in", "off") not in ("sl", "all"),
         "instant": bool(cfg.get("gb_instant", True)),
+        "real_entry": bool(cfg.get("gb_real_entry", True)),
         "fine": max(-2, min(2, int(_fl(cfg, "gb_fine_shift", 0)))),
         "width": max(0.1, min(5.0, _fl(cfg, "gb_width", 1.0))),
         "exit_mode": em if em in EXIT_MODES else "flip",
@@ -767,6 +768,9 @@ async def run_gb_backtest(symbol, cfg, days, exclude_top_n=1):
             return {"error": werr}
     if p["instant"]:
         buy, sell, px, lines = await asyncio.to_thread(gb_signals_instant, candles[2], candles[3], candles[4], p)
+        if p["real_entry"]:      # Kurslücke: Kerze eröffnet schon jenseits der Linie -> Füllung zum Eröffnungskurs (wie Stop-Order), nicht an der Linie
+            o_ = candles[1]
+            px = [(None if px[k] is None else (max(px[k], o_[k]) if buy[k] else min(px[k], o_[k]) if sell[k] else px[k])) for k in range(len(px))]
     else:
         buy, sell, _ema_arr = await asyncio.to_thread(gb_signals, candles[4], p)
         lines = [(_gb_line(_ema_arr, i, "long" if buy[i] else "short", p) if (buy[i] or sell[i]) else None) for i in range(len(buy))]
@@ -858,7 +862,11 @@ def _gb_mc_compute(candles, cfg, combos, base_p, start_i, exclude_top_n, deadlin
         key = (p["ema"], p["width"])
         if key not in sig_cache:   # Signale haengen nur von EMA und Blockbreite ab, nicht von SL/TP
             if p["instant"]:
-                sig_cache[key] = gb_signals_instant(h, l, c, p)
+                _r = gb_signals_instant(h, l, c, p)
+                if p.get("real_entry") and len(candles) > 1:
+                    _o = candles[1]
+                    _r = (_r[0], _r[1], [(None if _r[2][k] is None else (max(_r[2][k], _o[k]) if _r[0][k] else min(_r[2][k], _o[k]) if _r[1][k] else _r[2][k])) for k in range(len(_r[2]))], _r[3])
+                sig_cache[key] = _r
             else:
                 b_, s_, e_ = gb_signals(c, p)
                 sig_cache[key] = (b_, s_, None, [(_gb_line(e_, i, "long" if b_[i] else "short", p) if (b_[i] or s_[i]) else None) for i in range(n)])
