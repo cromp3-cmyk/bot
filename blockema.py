@@ -14,7 +14,7 @@ import time
 
 BK_DEF = {
     "bk_resolution": "5m", "bk_level": "green", "bk_ema_len": 9, "bk_instant": "true", "bk_only_flip": "true",
-    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_trigger": "ema", "bk_sl0_on": "true", "bk_sl_usd": 0, "bk_skip_past": "false", "bk_real_entry": "true", "bk_invert": "false", "bk_be_min": 0, "bk_exec": "touch", "bk_inv_sl_mult": 1.0, "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
+    "bk_fine_shift": 0, "bk_width_g": 1.0, "bk_width_y": 1.0, "bk_hit_mode": "ema", "bk_autostart": "true", "bk_trigger": "ema", "bk_sl0_on": "true", "bk_sl_usd": 0, "bk_skip_past": "false", "bk_real_entry": "true", "bk_sl_fill": "true", "bk_invert": "false", "bk_be_min": 0, "bk_exec": "touch", "bk_inv_sl_mult": 1.0, "bk_be_plus_usd": 0.2, "bk_nt_ny": "true", "bk_nt_asia": "true", "bk_nt_aus": "true", "bk_nt_lon": "true", "bk_nt_before": 15, "bk_nt_after": 15, "bk_tp1_pct": 25, "bk_tp2_pct": 25, "bk_tp3_pct": 25,
 }
 # Boersen-Eroeffnungen (Ortszeit, Zeitzone): kein neuer Trade X Min. davor/danach. Sommer-/Winterzeit wird ueber die Zeitzone beruecksichtigt.
 BK_MARKETS = {"New York": ("America/New_York", 9, 30), "Asien (Tokio)": ("Asia/Tokyo", 9, 0), "Australien (Sydney)": ("Australia/Sydney", 10, 0), "London": ("Europe/London", 8, 0)}
@@ -57,7 +57,7 @@ def bk_params(cfg):
         p["width"] = -p["width"]          # Signal-Mathematik spiegeln: BUY = EMA kreuzt die UNTERE Zonenkante nach oben, SELL = die OBERE Kante nach unten
     bp = {"be_min": max(0.0, _num(cfg, "bk_be_min", 0)), "exec_close": cfg.get("bk_exec", "touch") == "close", "inv": inv, "inv_sl": max(0.0, _num(cfg, "bk_inv_sl_mult", 1.0)), "yellow": yellow, "wg": wg, "wy": wy, "fine": p["fine"], "ema": p["ema"], "instant": p["instant"],
           "pcts": [max(0.0, min(100.0, _num(cfg, "bk_tp1_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp2_pct", 25))), max(0.0, min(100.0, _num(cfg, "bk_tp3_pct", 25)))],
-          "sl0": _flag(cfg, "bk_sl0_on"), "sl_usd": max(0.0, _num(cfg, "bk_sl_usd", 0)), "skip": _flag(cfg, "bk_skip_past", "false"), "gap": _flag(cfg, "bk_real_entry", "true"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
+          "sl0": _flag(cfg, "bk_sl0_on"), "sl_usd": max(0.0, _num(cfg, "bk_sl_usd", 0)), "skip": _flag(cfg, "bk_skip_past", "false"), "gap": _flag(cfg, "bk_real_entry", "true"), "sl_fill": _flag(cfg, "bk_sl_fill", "true"), "be_plus": max(0.0, _num(cfg, "bk_be_plus_usd", 0.2)),
           "nt": [m for m, k in BK_MARKETS_CFG if _flag(cfg, k)], "nt_b": max(0.0, _num(cfg, "bk_nt_before", 15)), "nt_a": max(0.0, _num(cfg, "bk_nt_after", 15)),
           "hit": "price" if (close_trig or cfg.get("bk_hit_mode", "ema") == "price") else "ema", "a": 2.0 / (p["ema"] + 1), "close": close_trig}
     return p, bp
@@ -105,7 +105,7 @@ def bk_levels(direction, line, bp):
         return None
     B = ahead[0]
     tps = [A + (B - A) * k / 4.0 for k in (1, 2, 3)]
-    return {"A": A, "B": B, "sl0": ((A - sg * (half_g + 2.0 * half_g * bp.get("inv_sl", 1.0))) if bp.get("inv") else (A - sg * half_g)) if bp["sl0"] else None, "tps": tps, "final": B - sg * half_g, "half_g": half_g}
+    return {"A": A, "B": B, "sl0": ((A - sg * (half_g + 2.0 * half_g * bp.get("inv_sl", 1.0))) if bp.get("inv") else (A - sg * half_g)) if bp["sl0"] else None, "tps": tps, "final": B - sg * half_g, "half_g": half_g, "line": line}
 
 
 def _be_px(direction, entry, size, plus_usd):
@@ -113,6 +113,17 @@ def _be_px(direction, entry, size, plus_usd):
     if plus_usd > 0 and size and size > 0:
         return entry + (1 if direction == "long" else -1) * plus_usd / size
     return entry
+
+
+def _sl_fill(d, entry, lv, bp):
+    """SL relativ zum echten Einstieg (bk_sl_fill): der geplante Abstand Linie -> Zonen-SL wird auf den tatsaechlichen Einstiegskurs uebertragen,
+    damit ein schlechterer Fill (Kurslücke/Slippage/Nachlauf) den SL nicht naeher an den Einstieg schiebt als geplant."""
+    if not bp.get("sl_fill") or not lv or lv.get("sl0") is None or lv.get("line") is None:
+        return
+    sg = 1 if d == "long" else -1
+    dist = sg * (lv["line"] - lv["sl0"])
+    if dist > 0:
+        lv["sl0"] = entry - sg * dist
 
 
 def _fix_sl(d, entry, size, lv, bp):
@@ -175,6 +186,7 @@ def bk_simulate(candles, cfg, buy, sell, px, lines, start_i, p, bp):
 
     def open_pos(d, price, i):
         lv = bk_levels(d, lines[i], bp) if lines[i] is not None else None
+        _sl_fill(d, price, lv, bp)
         _fix_sl(d, price, margin * leverage / price, lv, bp)
         return {"dir": d, "entry": price, "size": margin * leverage / price, "size0": margin * leverage / price, "i": i, "lv": lv, "stage": 0,
                 "sl": lv["sl0"] if lv else None}
@@ -366,6 +378,7 @@ async def _bk_enter(symbol, tri, price, line, bp, G, how):
         entry = st.get("avg_entry_price") or price
         run_id = st.get("bk_run_id")
         _cfg_ = b["config"]
+        _sl_fill(tri, entry, lv, bp)
         _fix_sl(tri, entry, st.get("total_coin_size") or (float(_cfg_.get("margin", 100)) * float(_cfg_.get("leverage", 10))) / entry, lv, bp)
         st["bk_lv"] = {"lv": lv, "entry": entry, "stage": 0, "sl": lv["sl0"], "run_id": run_id, "rem": 100.0, "t0": time.time()}
         _set_dash(st, st["bk_lv"], lv)
@@ -540,6 +553,7 @@ async def bk_chart_payload(symbol, cfg, tf):
             markers.append({"time": ts[i] // 1000, "kind": "bk_sl", "dir": d, "price": entry, "text": "übersprungen"})
             continue
         lv["entry"] = entry
+        _sl_fill(d, entry, lv, bp)
         _fix_sl(d, entry, (float(cfg.get("margin", 100)) * float(cfg.get("leverage", 10))) / entry, lv, bp)
         nxt = next((j for j in sig[k + 1:] if (buy[j] if d == "short" else sell[j])), m - 1)
         end, res, evs = bk_plan_scan(h, l, c, ema, i, d, lv, bp, nxt, (float(cfg.get("margin", 100)) * float(cfg.get("leverage", 10))) / entry)
