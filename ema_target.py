@@ -232,3 +232,50 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
         "stats_short": G.summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
         "trades": trades,
     }
+
+
+# ----------------------------------------------------------------------------
+# Chart (Dashboard): Kerzen + beide EMAs + BUY/SELL-Pfeile + je Trade Einstieg / TP1 / SL auf Einstieg
+# ----------------------------------------------------------------------------
+async def et_chart_payload(symbol, cfg, tf):
+    p = et_params(cfg)
+    got = await _fetch(symbol, cfg, tf, 1000)
+    if not got or len(got[4]) < et_warm(p) + 5:
+        return None
+    ts, o, h, l, c = got[0], got[1], got[2], got[3], got[4]
+    m = len(c)
+    ef, es, buy, sell = await asyncio.to_thread(et_series, c, p["fast"], p["slow"])
+    direction = str(cfg.get("et_direction", "both"))
+    margin, lev = float(cfg.get("margin", 100)), float(cfg.get("leverage", 10))
+    sig_idx = [i for i in range(m) if buy[i] or sell[i]]
+    markers, trades_vis = [], []
+    for k_, i in enumerate(sig_idx):
+        dname = "long" if buy[i] else "short"
+        d1 = 1 if dname == "long" else -1
+        markers.append({"time": ts[i] // 1000, "kind": dname, "price": c[i], "text": "▲ BUY" if d1 == 1 else "▼ SELL"})
+        if direction in ("long", "short") and dname != direction:
+            continue
+        entry = c[i]
+        lad = et_ladder(dname, entry, (margin * lev) / entry, cfg)
+        tp1 = lad[0][0] if lad else None
+        nxt = sig_idx[k_ + 1] if k_ + 1 < len(sig_idx) else m - 1
+        end, hit_j = nxt, None
+        for j in range(i + 1, nxt + 1):
+            if hit_j is None and tp1 is not None and ((h[j] >= tp1) if d1 == 1 else (l[j] <= tp1)):
+                hit_j = j
+                if lad[0][1] >= 99.5:      # ganze Position verkauft
+                    end = j
+                    break
+                continue
+            if hit_j is not None and ((l[j] <= entry) if d1 == 1 else (h[j] >= entry)):     # Rest auf dem Einstieg gestoppt
+                end = j
+                break
+        trades_vis.append({"t1": ts[i] // 1000, "t2": ts[end] // 1000, "entry": entry, "sl": entry if (hit_j is not None and lad[0][1] < 99.5) else None,
+                           "tp": tp1, "tp2": None, "kind": dname, "result": ""})
+    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(m)]
+    t_first = candles[0]["time"]
+    lb = [t_ for t_ in trades_vis if t_["t1"] >= t_first][-40:]
+    lines = [{"key": "et_fast", "label": f"EMA {p['fast']}", "data": [{"time": ts[i] // 1000, "value": round(ef[i], 8)} for i in range(m) if ef[i] is not None]},
+             {"key": "et_slow", "label": f"EMA {p['slow']}", "data": [{"time": ts[i] // 1000, "value": round(es[i], 8)} for i in range(m) if es[i] is not None]}]
+    return {"lb_trades": lb, "candles": candles, "wt1": [], "wt2": [], "markers": markers[-300:], "levels": [], "boxes": [], "gb_lines": lines,
+            "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": m}

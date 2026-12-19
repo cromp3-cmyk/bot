@@ -5998,6 +5998,7 @@ const OV_DEF = [
   ['ema9','9 EMA','#e5e7eb',false], ['ema21','21 EMA','#22d3ee',true], ['ema50','50 EMA','#f97316',true],
   ['swing_h','Swing High','#f0354b',true], ['swing_l','Swing Low','#1fcf6e',true],
   ['ea_ema','EMA Winkel: EMA','#f59e0b',true],
+  ['et_fast','EMA Target: schnelle EMA','#22d3ee',true], ['et_slow','EMA Target: langsame EMA','#f59e0b',true],
   ['hk_mid','Hoss: VWAP-Mittellinie','#b7b7b7',true], ['hk_midlo','Hoss: Band um Mittellinie unten (Long-TP1)','#60a5fa',true], ['hk_midhi','Hoss: Band um Mittellinie oben (Short-TP1)','#60a5fa',true],
   ['hk_up2','Hoss: Upper Dev 2','#b20000',true], ['hk_lo2','Hoss: Lower Dev 2','#008000',true], ['hk_up3','Hoss: Upper Dev 3','#ff6666',true], ['hk_lo3','Hoss: Lower Dev 3','#00cc00',true]];
 let OV = {};
@@ -10054,6 +10055,7 @@ async def handle_wa_live_chart(request):
     is_hk = cfg.get("entry_mode") == "hoss_kombi"
     is_rz = cfg.get("entry_mode") == "recovery_zones"
     is_ph = cfg.get("entry_mode") == "phenomenon"
+    is_et = cfg.get("entry_mode") == "ema_target"
     is_bk = cfg.get("entry_mode") == "block_ema"
     is_pv = cfg.get("entry_mode") == "pivot_reversal"
     is_lb = cfg.get("entry_mode") == "lsob"
@@ -10065,10 +10067,10 @@ async def handle_wa_live_chart(request):
     tf = request.query.get("tf", "")
     SUBMIN = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "45s": 45}
     if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN:
-        tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("rz_resolution", "5m") if is_rz else cfg.get("ph_resolution", "5m") if is_ph else cfg.get("bk_resolution", "5m") if is_bk else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
+        tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("rz_resolution", "5m") if is_rz else cfg.get("ph_resolution", "5m") if is_ph else cfg.get("et_resolution", "5m") if is_et else cfg.get("bk_resolution", "5m") if is_bk else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
         if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
             tf = "5m"
-    if tf in SUBMIN and (is_hk or is_rz or is_bk or is_ph):
+    if tf in SUBMIN and (is_hk or is_rz or is_bk or is_ph or is_et):
         from hosskombi import hk_fetch_vol
         _vd = await hk_fetch_vol(symbol, tf, 1000, SUBMIN[tf], "spot")
         data = tuple(_vd[:5]) if _vd else None
@@ -10090,6 +10092,11 @@ async def handle_wa_live_chart(request):
     if is_bk:
         from blockema import bk_chart_payload
         payload = await bk_chart_payload(symbol, cfg, tf)
+        if payload is None:
+            return web.json_response({"ok": False, "reason": "lädt noch … (Kerzen fehlen)"})
+    elif is_et:
+        from ema_target import et_chart_payload
+        payload = await et_chart_payload(symbol, cfg, tf)
         if payload is None:
             return web.json_response({"ok": False, "reason": "lädt noch … (Kerzen fehlen)"})
     elif is_ph:
@@ -10176,8 +10183,8 @@ async def handle_wa_live_chart(request):
         sl_usd = float(cfg.get("wa_sl_usd", 5.0))
         d = (sl_usd / size) if size else 0
         pos = {"dir": st["position"], "avg": avg, "size": size, "pnl": ((st.get("last_price") or avg) - avg) * size * (1 if st["position"] == "long" else -1),
-               "sl": ((avg - d) if st["position"] == "long" else (avg + d)) if is_wa else (st.get("gb_sl_price") if is_gb else st.get("rlm_sl") if is_rlm else st.get("vc_sl") if is_vc else st.get("wd_sl_price") if is_wd else st.get("mf_sl_price") if is_mf else st.get("pv_sl_price") if is_pv else st.get("ar_sl_price") if is_ar else st.get("lb_sl_price") if is_lb else st.get("ea_sl_price") if (is_ea or is_hk or is_rz or is_bk or is_ph) else None),
-               "tps": (list((st.get("gb_tps") or [])[int(st.get("gb_tp_done") or 0):]) or ([st["gb_tp_price"]] if st.get("gb_tp_price") else [])) if is_gb else (st.get("rlm_tps") or []) if is_rlm else ((list((st.get("wd_tps") or [])[int(st.get("wd_tp_done") or 0):]) or ([st["wd_tp_price"]] if st.get("wd_tp_price") else [])) if is_wd else (list((st.get("mf_tps") or [])[int(st.get("mf_tp_done") or 0):]) or ([st["mf_tp_price"]] if st.get("mf_tp_price") else [])) if is_mf else ((list((st.get("pv_tps") or [])[int(st.get("pv_tp_done") or 0):]) or ([st["pv_tp_price"]] if st.get("pv_tp_price") else [])) if is_pv else ((list((st.get("ar_tps") or [])[int(st.get("ar_tp_done") or 0):]) or ([st["ar_tp_price"]] if st.get("ar_tp_price") else [])) if is_ar else ([st["lb_tp_price"]] if (is_lb and st.get("lb_tp_price")) else (list((st.get("ea_tps") or [])[int(st.get("ea_tp_done") or 0):]) or ([st["ea_tp_price"]] if st.get("ea_tp_price") else [])) if (is_ea or is_hk or is_rz or is_bk or is_ph) else []))))}
+               "sl": ((avg - d) if st["position"] == "long" else (avg + d)) if is_wa else (st.get("gb_sl_price") if is_gb else st.get("rlm_sl") if is_rlm else st.get("vc_sl") if is_vc else st.get("wd_sl_price") if is_wd else st.get("mf_sl_price") if is_mf else st.get("pv_sl_price") if is_pv else st.get("ar_sl_price") if is_ar else st.get("lb_sl_price") if is_lb else st.get("ea_sl_price") if (is_ea or is_hk or is_rz or is_bk or is_ph or is_et) else None),
+               "tps": (list((st.get("gb_tps") or [])[int(st.get("gb_tp_done") or 0):]) or ([st["gb_tp_price"]] if st.get("gb_tp_price") else [])) if is_gb else (st.get("rlm_tps") or []) if is_rlm else ((list((st.get("wd_tps") or [])[int(st.get("wd_tp_done") or 0):]) or ([st["wd_tp_price"]] if st.get("wd_tp_price") else [])) if is_wd else (list((st.get("mf_tps") or [])[int(st.get("mf_tp_done") or 0):]) or ([st["mf_tp_price"]] if st.get("mf_tp_price") else [])) if is_mf else ((list((st.get("pv_tps") or [])[int(st.get("pv_tp_done") or 0):]) or ([st["pv_tp_price"]] if st.get("pv_tp_price") else [])) if is_pv else ((list((st.get("ar_tps") or [])[int(st.get("ar_tp_done") or 0):]) or ([st["ar_tp_price"]] if st.get("ar_tp_price") else [])) if is_ar else ([st["lb_tp_price"]] if (is_lb and st.get("lb_tp_price")) else (list((st.get("ea_tps") or [])[int(st.get("ea_tp_done") or 0):]) or ([st["ea_tp_price"]] if st.get("ea_tp_price") else [])) if (is_ea or is_hk or is_rz or is_bk or is_ph or is_et) else []))))}
     gv = st.get("gc_view") if cfg.get("entry_mode") == "grid_classic" else None
     grid = {"levels": gv["levels"], "orders": gv["orders"], "lots": gv["lots"]} if gv else None
     structure = []
