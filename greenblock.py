@@ -1440,7 +1440,8 @@ def _ea_cfg(cfg):
         c.update({
             "ea_resolution": cfg.get("et_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": "false", "ea_sl_to_tp1_on_tp2": "false",
-            "ea_exit_mode": "sltp_only" if str(cfg.get("et_exit", "flip")) == "signal" else "flip", "ea_direction": cfg.get("et_direction", "both"),
+            "ea_exit_mode": "sltp_only" if (str(cfg.get("et_exit", "flip")) == "signal" and str(cfg.get("et_use_targets", "false")).lower() in ("1", "true", "yes", "on")) else "flip",
+            "ea_direction": cfg.get("et_direction", "both"),
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
         })
         return c
@@ -1744,8 +1745,10 @@ def _ea_set_levels(st, cfg, target, price):
         lad = et_ladder(target, entry, st.get("et_tgt"), cfg)
         if lad:
             debug_log("🎯 EMA Target: " + ", ".join(f"TP{k + 1} {round(px, 6)} ({pc:g}%)" for k, (px, pc) in enumerate(lad)) + " (Teilprofit, ohne SL)")
-        else:
+        elif str(cfg.get("et_use_targets", "false")).lower() in ("1", "true", "yes", "on"):
             debug_log("🎯 EMA Target: kein Target auf der Gewinnseite des Einstiegs - kein TP (Ausstieg nur über Gegensignal)")
+        else:
+            debug_log("🎯 EMA Target: Kreuzung zu Kreuzung - Ausstieg erst auf der Gegenkreuzung")
     if cfg.get("entry_mode") == "recovery_zones":
         from recoveryzones import rz_ladder, rz_zone_tp_on, rp_tp1, rz_sl_zone_on, rz_zone_sl, rp_sl_buf
         if rz_sl_zone_on(cfg):

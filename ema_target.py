@@ -17,6 +17,9 @@ Target-Preise (genau wie im Pine, Rueckblick et_lookback Kerzen = 500, die laufe
            enthaelt nur die Opens der EMA-9-ueber-21-Kreuzungen, also das Open der LETZTEN Long-Kreuzung. et_bear_open = "script"
            (Standard) uebernimmt das genau so, "cross" nimmt stattdessen das Open der Short-Kreuzungskerze.
 
+STANDARD (et_use_targets = false): Die Position laeuft von einer EMA-Kreuzung zur naechsten - Einstieg zum Schlusskurs der Kreuzungskerze,
+Ausstieg und Drehen auf der Gegenkreuzung. Keine Targets, kein SL. Die Targets (Teilprofit) sind nur aktiv, wenn et_use_targets = true.
+
 Positionsverwaltung kommt aus der gemeinsamen EMA-Winkel-Engine (greenblock._ea_signal / _ea_sl_tp):
   Einstieg zum Schlusskurs der Signalkerze, Gegensignal dreht die Position (et_exit = flip) oder nur Signal-Einstiege (signal).
   TP1/TP2 sind Teilprofite: bei Target 1 werden et_tp1_pct % verkauft, bei Target 2 der Rest. Es gibt - wie im Pine - keinen SL und
@@ -48,6 +51,7 @@ def et_params(cfg):
     return {
         "lookback": max(1, min(900, int(_f(cfg, "et_lookback", 500)))),
         "tp1_pct": max(1.0, min(100.0, _f(cfg, "et_tp1_pct", 50))),
+        "targets": str(cfg.get("et_use_targets", "false")).lower() in ("1", "true", "yes", "on"),
         "bear_open": "cross" if str(cfg.get("et_bear_open", "script")) == "cross" else "script",
     }
 
@@ -127,8 +131,8 @@ def et_targets(i, o, c, e9, e21, up, dn, p):
 
 def et_ladder(direction, entry, tgt, cfg):
     """Teil-TP-Leiter fuer die Engine -> [(Preis, Prozent), ...]. Nur Targets auf der Gewinnseite des Einstiegs; das letzte schliesst den Rest."""
-    if not tgt or tgt.get("dir") != direction:
-        return []
+    if not et_params(cfg)["targets"] or not tgt or tgt.get("dir") != direction:
+        return []          # Standard: von EMA-Kreuzung zu EMA-Kreuzung (kein TP)
     sgn = 1 if direction == "long" else -1
     px = [x for x in (tgt["t1"], tgt["t2"]) if x is not None and (x - entry) * sgn > 0]
     if len(px) == 2 and (px[1] - px[0]) * sgn <= 0:
@@ -234,9 +238,11 @@ async def et_step(symbol):
         tri = "long" if cache["up"][i] else "short" if cache["dn"][i] else None
         if tri is None:
             continue
-        tgt = et_targets(i, o, c, cache["e9"], cache["e21"], cache["up"], cache["dn"], p)
+        tgt = et_targets(i, o, c, cache["e9"], cache["e21"], cache["up"], cache["dn"], p) if p["targets"] else None
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
-        if tgt:
+        if not p["targets"]:
+            G.debug_log(f"🧩 [{symbol}] EMA Target: {tri.upper()}-Kreuzung @ {px} (Kreuzung zu Kreuzung, ohne Targets)")
+        elif tgt:
             G.debug_log(f"🧩 [{symbol}] EMA Target: {tri.upper()}-Kreuzung @ {px} | op {round(tgt['op'], 6)} -> Target 1 {round(tgt['t1'], 6)}, Target 2 {round(tgt['t2'], 6)}")
         else:
             G.debug_log(f"🧩 [{symbol}] EMA Target: {tri.upper()}-Kreuzung @ {px} - keine Targets berechenbar (zu wenig Kerzen im Rückblick)")
@@ -278,17 +284,20 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
     sig = (up, dn, None, [False] * n, [False] * n, None, None)
     trades, counts = await asyncio.to_thread(G._ea_simulate, (ts, o, h, l, c), cfg, ep, sig, warm, lv_fn)
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
-    no_tp = sum(1 for i in range(warm, n) if (up[i] or dn[i]) and not et_ladder("long" if up[i] else "short", c[i], et_targets(i, o, c, e9, e21, up, dn, p), cfg))
+    no_tp = sum(1 for i in range(warm, n) if (up[i] or dn[i]) and not et_ladder("long" if up[i] else "short", c[i], et_targets(i, o, c, e9, e21, up, dn, p), cfg)) if p["targets"] else 0
     short_txt = sec_txt + (f"ACHTUNG: nur {n} von {want} gewünschten Kerzen erhalten. " if n < want * 0.95 else "")
     ex = "Gegensignal wechselt die Position" if ep["exit_mode"] == "flip" else "nur Signal-Einstiege, Ausstieg nur über die Targets"
+    mode_txt = (f"Target 1 ({p['tp1_pct']:g} % Teilverkauf) und Target 2 (Rest) aus {p['lookback']} Kerzen Rückblick, Bear-Open: {'wie im Pine (Open der letzten Long-Kreuzung)' if p['bear_open'] == 'script' else 'Open der Short-Kreuzung'}. "
+                f"Kein SL und kein Break-Even (wie im Pine). {{L}} Long-/{{S}} Short-Einstiege; bei {no_tp} Signalen lag kein Target auf der Gewinnseite "
+                "(dann läuft die Position bis zum Gegensignal). TP intrabar über Hoch/Tief; liegen beide Targets in einer Kerze, werden beide gefüllt. "
+                if p["targets"] else "Von EMA-Kreuzung zu EMA-Kreuzung: Einstieg zum Schlusskurs der Kreuzungskerze, Ausstieg und Drehen auf der Gegenkreuzung. Keine Targets, kein SL, kein Break-Even. {L} Long-/{S} Short-Einstiege. ")
+    mode_txt = mode_txt.replace("{L}", str(counts["long"])).replace("{S}", str(counts["short"]))
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round((ts[-1] - ts[warm]) / 86_400_000, 1),
         "candles_processed": n, "candle_cap": max_candles, "cache_used": False,
         "note": f"{short_txt}EMA TARGET: EMA 9/21-Kreuzung, Signal auf Kerzenschluss, Einstieg zum Schlusskurs, {ex}, Richtung {ep['direction']}. "
-                f"Target 1 ({p['tp1_pct']:g} % Teilverkauf) und Target 2 (Rest) aus {p['lookback']} Kerzen Rückblick, Bear-Open: {'wie im Pine (Open der letzten Long-Kreuzung)' if p['bear_open'] == 'script' else 'Open der Short-Kreuzung'}. "
-                f"Kein SL und kein Break-Even (wie im Pine). {counts['long']} Long-/{counts['short']} Short-Einstiege; bei {no_tp} Signalen lag kein Target auf der Gewinnseite "
-                "(dann läuft die Position bis zum Gegensignal). TP intrabar über Hoch/Tief; liegen beide Targets in einer Kerze, werden beide gefüllt. "
+                f"{mode_txt}"
                 "Die ersten ~" + str(warm) + " Kerzen sind Einlaufzeit und werden nicht gehandelt.",
         "signals_buy": counts["long"], "signals_sell": counts["short"],
         "stats": stats,
