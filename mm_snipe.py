@@ -381,6 +381,13 @@ async def _flatten(symbol, client, reason):
 # ============================================================================
 # Dry-Run-Simulation
 # ============================================================================
+def _lot(symbol):
+    try:
+        return 1.0 / float(get_precision(symbol))
+    except Exception:
+        return 1e-6
+
+
 def _sim_close(symbol, px, qty, reason):
     from grid_scalp import _dash_trade, _dash_reset_cycle
     st, r = BOTS[symbol]["state"], _rt(symbol)
@@ -392,7 +399,7 @@ def _sim_close(symbol, px, qty, reason):
     del r["pnls"][:-200]
     _dash_trade(st, "long" if pos > 0 else "short", avg, px, pnl, reason)
     r["sim_pos"] = pos - qty * (1 if pos > 0 else -1)
-    if abs(r["sim_pos"]) < 1e-12:
+    if abs(r["sim_pos"]) < _lot(symbol) / 2:      # Rest kleiner als eine handelbare Einheit = flat
         r["sim_pos"], r["sim_avg"] = 0.0, None
         _dash_reset_cycle(st)
     debug_log(f"💰 [{symbol}] SIM-TRADE: {'LONG' if pos > 0 else 'SHORT'} {round(qty, 6)} @ {px} | PnL {round(pnl, 4)}$ ({reason})",
@@ -415,7 +422,8 @@ def _sim_fills(symbol, bid, ask):
         if pos != 0 and (pos > 0) != (signed > 0):
             _sim_close(symbol, o["price"], abs(signed), "Gegen-Quote")
             rest = abs(signed) - min(abs(pos), abs(signed))
-            if rest > 1e-12:       # Position gedreht: Rest eroeffnet neu
+            if rest >= _lot(symbol) / 2:       # Position gedreht: Rest eroeffnet neu
+                _dash_entry(st, o["price"], rest, is_add_on=False)
                 r["sim_pos"], r["sim_avg"] = rest * (1 if signed > 0 else -1), o["price"]
         else:
             _dash_entry(st, o["price"], o["size"], is_add_on=pos != 0)
@@ -608,7 +616,17 @@ async def mm_tick(client, symbol):
         want["bid"] = bid_p
     if not (pos < 0 and abs(pos) * mid >= limit):
         want["ask"] = ask_p
-    size = max(base, get_min_base_amount(symbol))
+    prec = float(get_precision(symbol))
+    lot = 1.0 / prec
+    # Groesse auf ganze Boersen-Einheiten runden und nur bei >3% Abweichung neu berechnen (sonst haben Bid/Ask staendig leicht
+    # verschiedene Groessen -> nach einem Gegen-Fill bleiben Mini-Reste ("Staub-Positionen") uebrig)
+    want_units = max(1, int(round(max(base, lot) * prec)))
+    if not r.get("units") or abs(want_units - r["units"]) / r["units"] > 0.03:
+        r["units"] = want_units
+    size = r["units"] / prec
+    sizes = {"bid": size, "ask": size}
+    if pos != 0 and abs(pos) < size - lot / 2:      # Position kleiner als eine Quote: die verkleinernde Seite schliesst sie exakt
+        sizes["ask" if pos > 0 else "bid"] = max(lot, round(abs(pos) * prec) / prec)
     requote = _fv(cfg, "mm_requote_bps") / 1e4
 
     if dry:
@@ -616,12 +634,13 @@ async def mm_tick(client, symbol):
         new = []
         for side, px in want.items():
             old = by.get(side)
-            new.append(old if old and abs(old["price"] - px) / px <= requote else {"side": side, "price": px, "size": size})
+            new.append(old if old and abs(old["price"] - px) / px <= requote and abs(old["size"] - sizes[side]) < lot / 2
+                       else {"side": side, "price": px, "size": sizes[side]})
         r["sim_orders"] = new
     else:
         for side in list(r["orders"].keys()):
             o = r["orders"][side]
-            if side not in want or abs(o["price"] - want[side]) / want[side] > requote:
+            if side not in want or abs(o["price"] - want[side]) / want[side] > requote or abs(o["size"] - sizes[side]) >= lot / 2:
                 r["orders"].pop(side, None)
                 tx, tx_hash, err = await cancel_order(client, mi, o["coi"])
                 if err:
@@ -632,12 +651,12 @@ async def mm_tick(client, symbol):
             if time.time() < r["snipe_until"]:
                 break
             coi = _coi(mi, side)
-            amount = max(1, int(round(size * get_precision(symbol))))
+            amount = max(1, int(round(sizes[side] * prec)))
             tx, tx_hash, err = await place_post_only_order(client, mi, symbol, side == "ask", amount, px, coi)
             if err:
                 _log_once(r, "placeerr", f"⚠️ [{symbol}] MM-Snipe: Quote {side} abgelehnt", 60, {"error": str(err), "preis": px})
                 continue
-            r["orders"][side] = {"coi": coi, "price": px, "size": size, "t": time.time()}
+            r["orders"][side] = {"coi": coi, "price": px, "size": sizes[side], "t": time.time()}
             if time.time() < r["snipe_until"]:      # Alarm kam waehrend des Sendens
                 await _cancel_all_tracked(symbol, "Snipe waehrend Senden")
                 break
