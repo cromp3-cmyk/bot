@@ -215,6 +215,11 @@ def default_config():
         "gs_requote_ticks": int(os.getenv("GS_REQUOTE_TICKS", "2")),
         "gs_max_open_orders": int(os.getenv("GS_MAX_OPEN_ORDERS", "8")),
         "gs_poll_seconds": float(os.getenv("GS_POLL_SECONDS", "2.0")),
+        # ===== MM Snipe (Market-Maker nach "Protector Engine", entry_mode "mm_snipe", siehe mm_snipe.py) =====
+        "mm_notional_usd": 50.0, "mm_gamma": 0.1, "mm_k": 1.5, "mm_horizon_s": 30.0, "mm_vol_window_s": 60, "mm_sigma_floor_bps": 0.3,
+        "mm_min_half_spread_bps": 0.5, "mm_requote_bps": 0.4, "mm_snipe_bps": 5.0, "mm_snipe_window_ms": 1000, "mm_snipe_pause_ms": 2000,
+        "mm_max_loss_usd": 1.0, "mm_pos_limit_usd": 300.0, "mm_cb_avg_loss": 0.08, "mm_cb_trades": 10, "mm_cb_pause_s": 600,
+        "mm_stale_ms": 1000, "mm_feed": "futures", "mm_poll_seconds": 1.0, "mm_sync_seconds": 3.0,
         # ===== Klassischer Grid-Bot (entry_mode "grid_classic") =====
         "gc_direction": "long", "gc_lower": 0.0, "gc_upper": 0.0, "gc_auto_pct": 5.0, "gc_levels": 20,
         "gc_spacing": "arith", "gc_size_usd": 200.0, "gc_max_lots": 0, "gc_open_each_side": 6, "gc_exit_orders": 15,
@@ -2363,6 +2368,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <option value="grid_v2">Grid 2 (wie Grid, optional wiederkehrende Nachkauf-Level + Verdopplung)</option>
       <option value="grid_scalp">Grid-Scalp (Maker-Only, Post-Only-Quotes, TP in $, Notausstieg)</option>
       <option value="grid_classic">Grid-Bot (klassisch: festes Preisgitter, Stufengewinn, läuft nach Deploy weiter)</option>
+      <option value="mm_snipe">MM Snipe (Market-Maker, Post-Only-Quotes + Binance-Snipe-Schutz, Kill-Switches)</option>
       <option value="scalp_vwap_obv_rsi">Scalp VWAP OBV RSI (Mean-Reversion, VWAP-Bänder + OBV RSI, TP1/TP2)</option>
       <option value="liquidity_waves">Liquidity Waves (Sweep-Level Buyers%/Sellers%, Kontra-Einstieg, TP1/TP2, $-SL)</option>
       <option value="wellenanker">Wellenanker (WaveTrend-Punkte, Nachkauf, TP Gegentrade/Überlauf/Fest, $-SL)</option>
@@ -3713,6 +3719,27 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="grid_scalp"><label>Requote-Drift (Ticks)</label><input type="number" step="1" id="gs_requote_ticks"></div>
   <div data-mode="grid_scalp"><label>Max. offene Orders</label><input type="number" step="1" id="gs_max_open_orders"></div>
   <div data-mode="grid_scalp"><label>Poll-Intervall (Sek.)</label><input type="number" step="any" id="gs_poll_seconds"></div>
+  <div data-mode="mm_snipe"><label>Quote-Größe je Seite ($ Notional)</label><input type="number" step="any" id="mm_notional_usd"></div>
+  <div data-mode="mm_snipe"><label>Risikoaversion γ</label><input type="number" step="any" id="mm_gamma"></div>
+  <div data-mode="mm_snipe"><label>Orderbuch-Liquidität k (1/bps)</label><input type="number" step="any" id="mm_k"></div>
+  <div data-mode="mm_snipe"><label>Horizont T (Sek.)</label><input type="number" step="any" id="mm_horizon_s"></div>
+  <div data-mode="mm_snipe"><label>Volatilitäts-Fenster (Sek.)</label><input type="number" step="1" id="mm_vol_window_s"></div>
+  <div data-mode="mm_snipe"><label>Mindest-σ (bps)</label><input type="number" step="any" id="mm_sigma_floor_bps"></div>
+  <div data-mode="mm_snipe"><label>Mindest-Halbspread (bps)</label><input type="number" step="any" id="mm_min_half_spread_bps"></div>
+  <div data-mode="mm_snipe"><label>Quote neu setzen ab Verschiebung (bps)</label><input type="number" step="any" id="mm_requote_bps"></div>
+  <div data-mode="mm_snipe"><label>Snipe-Schutz: Binance-Bewegung ab (bps)</label><input type="number" step="any" id="mm_snipe_bps"></div>
+  <div data-mode="mm_snipe"><label>Snipe-Fenster (ms)</label><input type="number" step="1" id="mm_snipe_window_ms"></div>
+  <div data-mode="mm_snipe"><label>Pause nach Snipe-Alarm (ms)</label><input type="number" step="1" id="mm_snipe_pause_ms"></div>
+  <div data-mode="mm_snipe"><label>Kill-Switch Max-Loss ($)</label><input type="number" step="any" id="mm_max_loss_usd"></div>
+  <div data-mode="mm_snipe"><label>Positionslimit ($ Notional)</label><input type="number" step="any" id="mm_pos_limit_usd"></div>
+  <div data-mode="mm_snipe"><label>Circuit-Breaker: Ø-Verlust je Trade ($)</label><input type="number" step="any" id="mm_cb_avg_loss"></div>
+  <div data-mode="mm_snipe"><label>Circuit-Breaker: über die letzten N Trades</label><input type="number" step="1" id="mm_cb_trades"></div>
+  <div data-mode="mm_snipe"><label>Circuit-Breaker-Pause (Sek.)</label><input type="number" step="1" id="mm_cb_pause_s"></div>
+  <div data-mode="mm_snipe"><label>Binance-Daten veraltet ab (ms) → Quotes weg / Panik-Schließen</label><input type="number" step="1" id="mm_stale_ms"></div>
+  <div data-mode="mm_snipe"><label>Poll-Intervall Lighter (Sek.)</label><input type="number" step="any" id="mm_poll_seconds"></div>
+  <div data-mode="mm_snipe"><label>Position/Orders lesen alle (Sek.)</label><input type="number" step="any" id="mm_sync_seconds"></div>
+  <div data-mode="mm_snipe"><label>Binance-Quelle für den Snipe-Schutz</label><select class="cfg" id="mm_feed"><option value="futures">Futures</option><option value="spot">Spot</option></select></div>
+  <div data-mode="mm_snipe"><label>Hinweis: erst mit Dry-Run testen. Nach den Angaben des Rust-Bots "Protector Engine" (nur Market-Maker-Teil). Max-Loss/Breaker/Stale schließen die Position per Markt-Order.</label></div>
   <div data-mode="grid_classic"><label>Richtung</label><select class="cfg" id="gc_direction"><option value="long">Long-Grid (kauft Dips, verkauft 1 Stufe höher)</option><option value="short">Short-Grid</option></select></div>
   <div data-mode="grid_classic"><label>Untere Grenze (0 = auto)</label><input type="number" step="any" id="gc_lower"></div>
   <div data-mode="grid_classic"><label>Obere Grenze (0 = auto)</label><input type="number" step="any" id="gc_upper"></div>
@@ -8801,6 +8828,26 @@ async function refresh() {
     document.getElementById('gs_requote_ticks').value = data.config.gs_requote_ticks;
     document.getElementById('gs_max_open_orders').value = data.config.gs_max_open_orders;
     document.getElementById('gs_poll_seconds').value = data.config.gs_poll_seconds;
+    document.getElementById('mm_notional_usd').value = data.config.mm_notional_usd;
+    document.getElementById('mm_gamma').value = data.config.mm_gamma;
+    document.getElementById('mm_k').value = data.config.mm_k;
+    document.getElementById('mm_horizon_s').value = data.config.mm_horizon_s;
+    document.getElementById('mm_vol_window_s').value = data.config.mm_vol_window_s;
+    document.getElementById('mm_sigma_floor_bps').value = data.config.mm_sigma_floor_bps;
+    document.getElementById('mm_min_half_spread_bps').value = data.config.mm_min_half_spread_bps;
+    document.getElementById('mm_requote_bps').value = data.config.mm_requote_bps;
+    document.getElementById('mm_snipe_bps').value = data.config.mm_snipe_bps;
+    document.getElementById('mm_snipe_window_ms').value = data.config.mm_snipe_window_ms;
+    document.getElementById('mm_snipe_pause_ms').value = data.config.mm_snipe_pause_ms;
+    document.getElementById('mm_max_loss_usd').value = data.config.mm_max_loss_usd;
+    document.getElementById('mm_pos_limit_usd').value = data.config.mm_pos_limit_usd;
+    document.getElementById('mm_cb_avg_loss').value = data.config.mm_cb_avg_loss;
+    document.getElementById('mm_cb_trades').value = data.config.mm_cb_trades;
+    document.getElementById('mm_cb_pause_s').value = data.config.mm_cb_pause_s;
+    document.getElementById('mm_stale_ms').value = data.config.mm_stale_ms;
+    document.getElementById('mm_poll_seconds').value = data.config.mm_poll_seconds;
+    document.getElementById('mm_sync_seconds').value = data.config.mm_sync_seconds;
+    document.getElementById('mm_feed').value = data.config.mm_feed || 'futures';
     { const e=document.getElementById('gc_lower'); if(e && data.config.gc_lower!==undefined) e.value = data.config.gc_lower; }
     { const e=document.getElementById('gc_upper'); if(e && data.config.gc_upper!==undefined) e.value = data.config.gc_upper; }
     { const e=document.getElementById('gc_auto_pct'); if(e && data.config.gc_auto_pct!==undefined) e.value = data.config.gc_auto_pct; }
@@ -9523,6 +9570,26 @@ function buildConfigPayload() {
     gs_requote_ticks: parseInt(document.getElementById('gs_requote_ticks').value),
     gs_max_open_orders: parseInt(document.getElementById('gs_max_open_orders').value),
     gs_poll_seconds: parseFloat(document.getElementById('gs_poll_seconds').value),
+    mm_notional_usd: parseFloat(document.getElementById('mm_notional_usd').value),
+    mm_gamma: parseFloat(document.getElementById('mm_gamma').value),
+    mm_k: parseFloat(document.getElementById('mm_k').value),
+    mm_horizon_s: parseFloat(document.getElementById('mm_horizon_s').value),
+    mm_vol_window_s: parseFloat(document.getElementById('mm_vol_window_s').value),
+    mm_sigma_floor_bps: parseFloat(document.getElementById('mm_sigma_floor_bps').value),
+    mm_min_half_spread_bps: parseFloat(document.getElementById('mm_min_half_spread_bps').value),
+    mm_requote_bps: parseFloat(document.getElementById('mm_requote_bps').value),
+    mm_snipe_bps: parseFloat(document.getElementById('mm_snipe_bps').value),
+    mm_snipe_window_ms: parseFloat(document.getElementById('mm_snipe_window_ms').value),
+    mm_snipe_pause_ms: parseFloat(document.getElementById('mm_snipe_pause_ms').value),
+    mm_max_loss_usd: parseFloat(document.getElementById('mm_max_loss_usd').value),
+    mm_pos_limit_usd: parseFloat(document.getElementById('mm_pos_limit_usd').value),
+    mm_cb_avg_loss: parseFloat(document.getElementById('mm_cb_avg_loss').value),
+    mm_cb_trades: parseFloat(document.getElementById('mm_cb_trades').value),
+    mm_cb_pause_s: parseFloat(document.getElementById('mm_cb_pause_s').value),
+    mm_stale_ms: parseFloat(document.getElementById('mm_stale_ms').value),
+    mm_poll_seconds: parseFloat(document.getElementById('mm_poll_seconds').value),
+    mm_sync_seconds: parseFloat(document.getElementById('mm_sync_seconds').value),
+    mm_feed: document.getElementById('mm_feed').value,
     gc_lower: parseFloat(document.getElementById('gc_lower').value),
     gc_upper: parseFloat(document.getElementById('gc_upper').value),
     gc_auto_pct: parseFloat(document.getElementById('gc_auto_pct').value),
@@ -9810,6 +9877,7 @@ async def handle_config_update(request):
                 "gs_step_notional_usd", "gs_max_levels", "gs_step_pct", "gs_tp_usd",
                 "gs_flatten_usd", "gs_cooldown_min", "gs_anchor_follow_pct",
                 "gs_requote_ticks", "gs_max_open_orders", "gs_poll_seconds",
+                "mm_notional_usd", "mm_gamma", "mm_k", "mm_horizon_s", "mm_vol_window_s", "mm_sigma_floor_bps", "mm_min_half_spread_bps", "mm_requote_bps", "mm_snipe_bps", "mm_snipe_window_ms", "mm_snipe_pause_ms", "mm_max_loss_usd", "mm_pos_limit_usd", "mm_cb_avg_loss", "mm_cb_trades", "mm_cb_pause_s", "mm_stale_ms", "mm_poll_seconds", "mm_sync_seconds", "mm_feed",
                 "gc_direction", "gc_lower", "gc_upper", "gc_auto_pct", "gc_levels", "gc_spacing", "gc_size_usd",
                 "gc_max_lots", "gc_open_each_side", "gc_exit_orders", "gc_stop_pct", "gc_poll_seconds",
                 "gc_trend_mode", "gc_trend_tf", "gc_trend_ilen", "gc_trend_slen", "gc_trend_on_flip", "gc_initial_buy",

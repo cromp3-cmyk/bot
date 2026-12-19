@@ -39,6 +39,7 @@ from trendfolge import tfl_poll_loop
 from rlm import rlm_poll_loop
 from binance_ws import binance_ws_cache_loop
 from grid_scalp import grid_scalp_poll_loop, handle_gc_backtest, handle_gc_reset, handle_gc_initbuy
+from mm_snipe import mm_poll_loop, mm_feed_loop
 from screener import screener_loop, handle_screener_index, handle_screener_api, handle_screener_cfg_get, handle_screener_cfg_set, load_screener_cfg
 from vwap_cross import vc_poll_loop
 from vwap_scanner import vwap_scanner_loop, load_vwap_scanner_cfg, handle_vwap_index, handle_vwap_api, handle_vwap_cfg_set, handle_vwap_lighter
@@ -188,6 +189,8 @@ async def main():
         *[tfl_poll_loop(s) for s in SYMBOLS],
         *[rlm_poll_loop(s) for s in SYMBOLS],
         *[grid_scalp_poll_loop(s) for s in SYMBOLS],
+        mm_feed_loop(),
+        *[mm_poll_loop(s) for s in SYMBOLS],
         *[scalp_poll_loop(s) for s in SYMBOLS],
         *[liq_poll_loop(s) for s in SYMBOLS],
         *[wa_poll_loop(s) for s in SYMBOLS],
