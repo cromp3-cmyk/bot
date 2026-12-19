@@ -1435,13 +1435,12 @@ def _ea_cfg(cfg):
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": cfg.get("rz_be_plus_usd", 0), "ea_be_deg": 0, "ea_be_half": "false", "ea_be_after_tp1": "true", "ea_tp_mode": "single",
         })
         return c
-    if cfg.get("entry_mode") == "ema_target":        # EMA Target: nur Signal bei Kerzenschluss + Target-Leiter (kein SL, kein Break-Even - wie im Pine)
+    if cfg.get("entry_mode") == "ema_target":        # EMA Target: EMA-Kreuzung = Signal, Gegenkreuzung dreht; nur TP1 (Teilverkauf) -> SL auf Einstieg
         c = dict(cfg)
         c.update({
             "ea_resolution": cfg.get("et_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
-            "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": "false", "ea_sl_to_tp1_on_tp2": "false",
-            "ea_exit_mode": "sltp_only" if (str(cfg.get("et_exit", "flip")) == "signal" and str(cfg.get("et_use_targets", "false")).lower() in ("1", "true", "yes", "on")) else "flip",
-            "ea_direction": cfg.get("et_direction", "both"),
+            "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "false",
+            "ea_exit_mode": "flip", "ea_direction": cfg.get("et_direction", "both"),
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
         })
         return c
@@ -1480,6 +1479,7 @@ def _ea_params(cfg):
     hk = cfg.get("entry_mode") == "hoss_kombi"        # Hoss Kombi: TP1 = VWAP-Mittellinie, TP2 = gegenueberliegendes Band (statt $-TPs)
     return {
         "hk": hk,
+        "keep_rest": cfg.get("entry_mode") == "ema_target",     # EMA Target: ein einzelner Teil-TP schliesst NICHT den Rest
         "nm": "Hoss Kombi" if hk else "EMA Target" if cfg.get("entry_mode") == "ema_target" else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
         "ema": max(1, min(500, int(_fl(cfg, "ea_ema_len", 9)))),
         "lookback": max(1, min(100, int(_fl(cfg, "ea_lookback", 3)))),
@@ -1742,13 +1742,11 @@ def _ea_set_levels(st, cfg, target, price):
     lad = _gb_ladder(target, entry, size, p)
     if cfg.get("entry_mode") == "ema_target":
         from ema_target import et_ladder
-        lad = et_ladder(target, entry, st.get("et_tgt"), cfg)
+        lad = et_ladder(target, entry, size, cfg)
         if lad:
-            debug_log("🎯 EMA Target: " + ", ".join(f"TP{k + 1} {round(px, 6)} ({pc:g}%)" for k, (px, pc) in enumerate(lad)) + " (Teilprofit, ohne SL)")
-        elif str(cfg.get("et_use_targets", "false")).lower() in ("1", "true", "yes", "on"):
-            debug_log("🎯 EMA Target: kein Target auf der Gewinnseite des Einstiegs - kein TP (Ausstieg nur über Gegensignal)")
+            debug_log(f"🎯 EMA Target: TP1 {round(lad[0][0], 6)} ({lad[0][1]:g}% Teilverkauf), danach SL auf Einstieg - Rest läuft bis zur Gegenkreuzung")
         else:
-            debug_log("🎯 EMA Target: Kreuzung zu Kreuzung - Ausstieg erst auf der Gegenkreuzung")
+            debug_log("🎯 EMA Target: kein TP1 (Wert 0) - Ausstieg über die Gegenkreuzung")
     if cfg.get("entry_mode") == "recovery_zones":
         from recoveryzones import rz_ladder, rz_zone_tp_on, rp_tp1, rz_sl_zone_on, rz_zone_sl, rp_sl_buf
         if rz_sl_zone_on(cfg):
@@ -1839,7 +1837,7 @@ async def _ea_sl_tp(symbol, price):
         done = int(st.get("ea_tp_done") or 0)
         while done < len(tps) and ((pos == "long" and price >= tps[done]) or (pos == "short" and price <= tps[done])):
             pct = pcts[done] if done < len(pcts) else 100.0
-            if done == len(tps) - 1 or pct >= 99.5:
+            if (done == len(tps) - 1 and not p.get("keep_rest")) or pct >= 99.5:
                 debug_log(f"🎯 [{symbol}] {nm} TP{done + 1} (Rest): {pos.upper()} @ {price}")
                 await execute_exit(symbol, price, f"EA-TP{done + 1}")
                 if st["position"] is None:
@@ -2143,7 +2141,7 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                     if not ((d == "long" and h[i] >= px) or (d == "short" and l[i] <= px)):
                         break
                     k = position["done"]
-                    if k == len(lad) - 1 or pct >= 99.5:
+                    if (k == len(lad) - 1 and not p.get("keep_rest")) or pct >= 99.5:
                         _bt_close_trade(trades, d, e, px, position["size"], i, position["entry_i"], f"EA-TP{k + 1}", ts=ts)
                         position = None
                         opp = "short" if d == "long" else "long"
