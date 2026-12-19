@@ -88,7 +88,7 @@ def _gb_params(cfg):
         "be_usd": max(0.0, _fl(cfg, "gb_be_trigger_usd", 0.0)),
         "be_plus": max(0.0, _fl(cfg, "gb_be_plus_usd", 0.0)),
         "always": cfg.get("gb_always_in", "off") if cfg.get("gb_always_in", "off") in ("off", "sl", "all") else "off",
-        "sl_line": bool(cfg.get("gb_sl_line", False)), "sl_line_buf": max(0.0, _fl(cfg, "gb_sl_line_buf_usd", 0.0)),
+        "sl_fill": bool(cfg.get("gb_sl_fill", True)), "sl_line": bool(cfg.get("gb_sl_line", False)), "sl_line_buf": max(0.0, _fl(cfg, "gb_sl_line_buf_usd", 0.0)),
         "be": bool(cfg.get("gb_be_after_tp1", True)), "sl_to_tp1": bool(cfg.get("gb_sl_to_tp1_on_tp2", True)),
     }
     if yellow:
@@ -330,6 +330,8 @@ def _gb_levels(direction, entry, size, p, line=None):
     sl = entry - sgn * p["sl_usd"] / size if p["sl_usd"] > 0 else None
     if p["sl_line"] and line is not None:
         s_ = line - sgn * p["sl_line_buf"] / size    # Long: unter der oberen Linie, Short: ueber der unteren Linie
+        if p.get("sl_fill"):    # SL relativ zum ECHTEN Einstieg: der geplante Abstand Linie -> SL gilt ab dem tatsaechlichen Fill (Luecke/Slippage verschieben den SL mit)
+            s_ = entry - sgn * p["sl_line_buf"] / size
         if (direction == "long" and s_ < entry) or (direction == "short" and s_ > entry):
             sl = s_
     tp = entry + sgn * p["tp_usd"] / size if (p["tp_usd"] > 0 and p["tp_mode"] == "single") else None
