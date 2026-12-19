@@ -552,6 +552,11 @@ async def gb_poll_loop(symbol):
                 await bk_step(symbol)
                 await asyncio.sleep(1.0)
                 continue
+            if cfg["entry_mode"] == "ema_target":  # eigene Strategie "EMA Target" (ema_target.py; Positionsverwaltung aus der EMA-Winkel-Engine)
+                from ema_target import et_step
+                await et_step(symbol)
+                await asyncio.sleep(1.0)
+                continue
             if cfg["entry_mode"] == "phenomenon":  # eigene Strategie "PHENOMENON V1" (phenomenon.py; Positionsverwaltung aus der EMA-Winkel-Engine)
                 from phenomenon import ph_step
                 await ph_step(symbol)
@@ -1430,6 +1435,15 @@ def _ea_cfg(cfg):
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": cfg.get("rz_be_plus_usd", 0), "ea_be_deg": 0, "ea_be_half": "false", "ea_be_after_tp1": "true", "ea_tp_mode": "single",
         })
         return c
+    if cfg.get("entry_mode") == "ema_target":        # EMA Target: nur Signal bei Kerzenschluss + Target-Leiter (kein SL, kein Break-Even - wie im Pine)
+        c = dict(cfg)
+        c.update({
+            "ea_resolution": cfg.get("et_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
+            "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": "false", "ea_sl_to_tp1_on_tp2": "false",
+            "ea_exit_mode": "sltp_only" if str(cfg.get("et_exit", "flip")) == "signal" else "flip", "ea_direction": cfg.get("et_direction", "both"),
+            "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
+        })
+        return c
     if cfg.get("entry_mode") == "phenomenon":        # PHENOMENON V1: Signal bei Kerzenschluss, Wechsel (flip) oder nur Signal mit SL/TP in $ (ph_*)
         c = dict(cfg)
         tm = str(cfg.get("ph_tp_mode", "single"))
@@ -1465,7 +1479,7 @@ def _ea_params(cfg):
     hk = cfg.get("entry_mode") == "hoss_kombi"        # Hoss Kombi: TP1 = VWAP-Mittellinie, TP2 = gegenueberliegendes Band (statt $-TPs)
     return {
         "hk": hk,
-        "nm": "Hoss Kombi" if hk else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
+        "nm": "Hoss Kombi" if hk else "EMA Target" if cfg.get("entry_mode") == "ema_target" else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
         "ema": max(1, min(500, int(_fl(cfg, "ea_ema_len", 9)))),
         "lookback": max(1, min(100, int(_fl(cfg, "ea_lookback", 3)))),
         "factor": max(0.1, _fl(cfg, "ea_factor", 10.0)),
@@ -1725,6 +1739,13 @@ def _ea_set_levels(st, cfg, target, price):
     p = _ea_params(cfg)
     st["ea_sl_price"], st["ea_tp_price"] = _gb_levels(target, entry, size, p)
     lad = _gb_ladder(target, entry, size, p)
+    if cfg.get("entry_mode") == "ema_target":
+        from ema_target import et_ladder
+        lad = et_ladder(target, entry, st.get("et_tgt"), cfg)
+        if lad:
+            debug_log("🎯 EMA Target: " + ", ".join(f"TP{k + 1} {round(px, 6)} ({pc:g}%)" for k, (px, pc) in enumerate(lad)) + " (Teilprofit, ohne SL)")
+        else:
+            debug_log("🎯 EMA Target: kein Target auf der Gewinnseite des Einstiegs - kein TP (Ausstieg nur über Gegensignal)")
     if cfg.get("entry_mode") == "recovery_zones":
         from recoveryzones import rz_ladder, rz_zone_tp_on, rp_tp1, rz_sl_zone_on, rz_zone_sl, rp_sl_buf
         if rz_sl_zone_on(cfg):
