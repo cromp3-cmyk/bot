@@ -1427,6 +1427,20 @@ def _ea_res_ok(res):
     return m is not None and int(m.group(1)) >= 60 and int(m.group(1)) % 30 == 0
 
 
+def _et_be_plus_engine(cfg):
+    """EMA Target: 'SL nach TP1 auf Einstieg + X $' (X wie TP1 $ auf die GANZE Position gerechnet). Die Engine rechnet den Aufschlag auf die
+    Restposition -> umrechnen. X wird auf max. 90 % von TP1 $ begrenzt (sonst laege der SL jenseits des Kurses und loest sofort aus)."""
+    try:
+        plus = max(0.0, float(cfg.get("et_be_plus_usd", 0) or 0))
+        tp1 = max(0.0, float(cfg.get("et_tp1_usd", 0) or 0))
+        pct = max(1.0, min(100.0, float(cfg.get("et_tp1_pct", 50) or 50)))
+    except (TypeError, ValueError):
+        return 0.0
+    if tp1 <= 0 or pct >= 99.5:
+        return 0.0
+    return min(plus, tp1 * 0.9) * (1.0 - pct / 100.0)
+
+
 def _ea_cfg(cfg):
     """Hoss Kombi hat eigene Einstellungen (hk_*) und nur das, was im Pine-Script steht: Signal bei Kerzenschluss, kein Umdrehen, kein Heikin Ashi,
     kein Immer-im-Trade, kein Winkel-Ausstieg, kein eigenes Break-Even. Fuer die gemeinsame Engine wird das hier auf ea_* abgebildet."""
@@ -1444,7 +1458,7 @@ def _ea_cfg(cfg):
         c = dict(cfg)
         c.update({
             "ea_resolution": cfg.get("et_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
-            "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "false",
+            "ea_be_trigger_usd": 0, "ea_be_plus_usd": _et_be_plus_engine(cfg), "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "false",
             "ea_exit_mode": "flip", "ea_direction": cfg.get("et_direction", "both"),
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
         })

@@ -42,6 +42,7 @@ def et_params(cfg):
         "slow": max(1, min(500, int(_f(cfg, "et_slow", 21)))),
         "tp1_usd": max(0.0, _f(cfg, "et_tp1_usd", 0)),
         "tp1_pct": max(1.0, min(100.0, _f(cfg, "et_tp1_pct", 50))),
+        "be_plus": max(0.0, _f(cfg, "et_be_plus_usd", 0.0)),
         "pre": str(cfg.get("et_pre", "off")).lower() in ("1", "true", "yes", "on"),
         "pre_gap": max(0.0, _f(cfg, "et_pre_gap", 0.05)),        # max. Abstand der EMAs in % vom Preis
         "pre_speed": max(0.0, _f(cfg, "et_pre_speed", 0.01)),    # min. Annaeherung je Kerze in % vom Preis
@@ -149,6 +150,14 @@ def et_apply_pre(ef, es, c, buy, sell, p):
             else:
                 ns[i], ps[i], fired = True, True, -1
     return nb, ns, pb, ps
+
+
+def _sl_after_tp1(d1, entry, tp1, p):
+    """SL nach TP1: Einstieg, auf Wunsch um be_plus $ ins Plus (gleiche Rechnung wie TP1 $, max. 90 % von TP1 $)."""
+    if not p["be_plus"] or not p["tp1_usd"] or tp1 is None:
+        return entry
+    x = min(p["be_plus"], 0.9 * p["tp1_usd"])
+    return entry + (1 if d1 == 1 else -1) * abs(tp1 - entry) * x / p["tp1_usd"]
 
 
 def et_signals(o, h, l, c, p):
@@ -431,7 +440,7 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
     trades, counts = await asyncio.to_thread(G._ea_simulate, (ts, o, h, l, c), cfg, ep, sig, warm, lv_fn)
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
     short_txt = sec_txt + (f"ACHTUNG: nur {n} von {want} gewünschten Kerzen erhalten. " if n < want * 0.95 else "")
-    tp_txt = (f"TP1 bei ${p['tp1_usd']:g} Gewinn ({p['tp1_pct']:g} % Teilverkauf), danach SL auf den Einstieg für den Rest" if p["tp1_usd"] > 0
+    tp_txt = (f"TP1 bei ${p['tp1_usd']:g} Gewinn ({p['tp1_pct']:g} % Teilverkauf), danach SL auf den Einstieg" + (f" +{min(p['be_plus'], 0.9 * p['tp1_usd']):g} $ im Plus" if p["be_plus"] > 0 else "") + " für den Rest" if p["tp1_usd"] > 0
               else "kein TP1 (Wert 0): Ausstieg nur über die Gegenkreuzung")
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
@@ -492,7 +501,7 @@ async def et_chart_payload(symbol, cfg, tf):
             if hit_j is not None and ((l[j] <= entry) if d1 == 1 else (h[j] >= entry)):     # Rest auf dem Einstieg gestoppt
                 end = j
                 break
-        trades_vis.append({"t1": ts[i] // 1000, "t2": ts[end] // 1000, "entry": entry, "sl": entry if (hit_j is not None and lad[0][1] < 99.5) else None,
+        trades_vis.append({"t1": ts[i] // 1000, "t2": ts[end] // 1000, "entry": entry, "sl": _sl_after_tp1(d1, entry, tp1, p) if (hit_j is not None and lad[0][1] < 99.5) else None,
                            "tp": tp1, "tp2": None, "kind": dname, "result": ""})
     candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(m)]
     t_first = candles[0]["time"]
@@ -510,9 +519,10 @@ async def et_chart_payload(symbol, cfg, tf):
 ET_MC_PARAMS = {
     "fast": ("et_fast", int, 0, True), "slow": ("et_slow", int, 0, True),
     "tp1_usd": ("et_tp1_usd", float, 2, False), "tp1_pct": ("et_tp1_pct", float, 0, False),
+    "be_plus": ("et_be_plus_usd", float, 2, False),
     "pre_gap": ("et_pre_gap", float, 3, True), "pre_speed": ("et_pre_speed", float, 3, True),
 }
-_ZERO_OK = ("tp1_usd",)
+_ZERO_OK = ("tp1_usd", "be_plus")
 
 
 def _split(trades, split_ts, top_n):
