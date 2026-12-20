@@ -43,6 +43,7 @@ def et_params(cfg):
         "tp1_usd": max(0.0, _f(cfg, "et_tp1_usd", 0)),
         "tp1_pct": max(1.0, min(100.0, _f(cfg, "et_tp1_pct", 50))),
         "be_plus": max(0.0, _f(cfg, "et_be_plus_usd", 0.0)),
+        "buf": max(0.0, _f(cfg, "et_cross_buf", 0.0)),            # Puffer fuer 'in der Kerze' in % vom Preis
         "pre": str(cfg.get("et_pre", "off")).lower() in ("1", "true", "yes", "on"),
         "pre_gap": max(0.0, _f(cfg, "et_pre_gap", 0.05)),        # max. Abstand der EMAs in % vom Preis
         "pre_speed": max(0.0, _f(cfg, "et_pre_speed", 0.01)),    # min. Annaeherung je Kerze in % vom Preis
@@ -85,7 +86,7 @@ def et_series(c, fast, slow):
     return ef, es, buy, sell
 
 
-def et_intrabar(o, h, l, c, fast, slow):
+def et_intrabar(o, h, l, c, fast, slow, buf_pct=0.0):
     """Kreuzung IN der Kerze (nicht erst bei Kerzenschluss). Die EMAs der laufenden Kerze sind linear im aktuellen Preis p:
        ema_live = a*p + (1-a)*ema_vorherige_Kerze -> die Kreuzung liegt genau beim Preis p*. Der Preisweg der Kerze ist O -> L -> H -> C (gruene Kerze)
        bzw. O -> H -> L -> C (rote Kerze). Mehrere Kreuzungen in einer Kerze: nur die Netto-Aenderung zaehlt (Hin- und Rueckweg zum selben Preis p*).
@@ -93,6 +94,7 @@ def et_intrabar(o, h, l, c, fast, slow):
     ef, es = _ema(c, fast), _ema(c, slow)
     n = len(c)
     buy, sell, epx = [False] * n, [False] * n, [None] * n
+    state = None
     af, as_ = 2.0 / (fast + 1), 2.0 / (slow + 1)
     k = af - as_
     if k == 0:
@@ -102,16 +104,20 @@ def et_intrabar(o, h, l, c, fast, slow):
         if efp is None or esp is None:
             continue
         pstar = ((1 - as_) * esp - (1 - af) * efp) / k
-        start = cur = 1 if efp > esp else -1
+        B = buf_pct / 100.0 * c[i - 1]                       # Puffer (Hysterese) in Preis-Einheiten der EMA-Differenz
+        if state is None:
+            state = 1 if efp > esp else -1
+        start = cur = state
         pts = (o[i], l[i], h[i], c[i]) if c[i] >= o[i] else (o[i], h[i], l[i], c[i])
         last_px = None
         for j, px in enumerate(pts):
             dv = k * (px - pstar)
-            d = 1 if dv > 0 else -1 if dv < 0 else 0
+            d = 1 if dv > B else -1 if dv < -B else 0         # innerhalb des Puffers bleibt der alte Zustand
             if d == 0 or d == cur:
                 continue
-            last_px = px if j == 0 else pstar
+            last_px = px if j == 0 else pstar + d * B / k      # Kreuzungspreis = Schwelle (EMA-Abstand = Puffer)
             cur = d
+        state = cur
         if cur != start:
             if cur == 1:
                 buy[i] = True
@@ -163,7 +169,7 @@ def _sl_after_tp1(d1, entry, tp1, p):
 def et_signals(o, h, l, c, p):
     """-> (ema_fast, ema_slow, buy, sell, entry_px oder None) je nach Signal-Zeitpunkt (Kerzenschluss / in der Kerze), optional mit Vor-Kreuzungs-Einstieg."""
     if p.get("signal") == "intrabar":
-        ef, es, b_, s_, e_ = et_intrabar(o, h, l, c, p["fast"], p["slow"])
+        ef, es, b_, s_, e_ = et_intrabar(o, h, l, c, p["fast"], p["slow"], p.get("buf", 0.0))
     else:
         ef, es, b_, s_ = et_series(c, p["fast"], p["slow"])
         e_ = None
@@ -351,8 +357,11 @@ async def et_step(symbol):
             return                                  # kein Preis / zu wenig Kerzen / Kerzenbasis veraltet
         af, as_ = 2.0 / (p["fast"] + 1), 2.0 / (p["slow"] + 1)
         ef_l, es_l = af * price + (1 - af) * ef_p, as_ * price + (1 - as_) * es_p
-        cur = "long" if ef_l > es_l else "short" if es_l > ef_l else st.get("et_ldir")
+        _B = p["buf"] / 100.0 * price                  # Puffer: erst wenn der EMA-Abstand ueber den Puffer hinaus gekreuzt ist, dreht der Zustand
         prev = st.get("et_ldir")
+        cur = "long" if ef_l - es_l > _B else "short" if es_l - ef_l > _B else prev
+        if prev is None:
+            cur = "long" if ef_l > es_l else "short" if es_l > ef_l else None
         if prev is None:
             st["et_ldir"] = cur
             st["et_hb"] = now
@@ -447,7 +456,7 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
         "requested_days": days, "actual_days_covered": round((ts[-1] - ts[min(warm, n - 1)]) / 86_400_000, 1),
         "candles_processed": n, "candle_cap": max_candles, "cache_used": False,
         "note": f"{short_txt}EMA TARGET: BUY wenn EMA {p['fast']} über EMA {p['slow']} kreuzt, SELL bei Kreuzung nach unten ("
-                + ("IN der Kerze: Einstieg zum Kreuzungspreis, Preisweg O→L→H→C bei grüner / O→H→L→C bei roter Kerze, mehrere Kreuzungen in einer Kerze zählen netto" if p["signal"] == "intrabar" else "Kerzenschluss, Einstieg zum Schlusskurs")
+                + ("IN der Kerze" + (f" mit Puffer {p['buf']:g} % (erst wenn die EMAs um so viel über die Kreuzung hinaus sind)" if p["buf"] > 0 else "") + ": Einstieg zum Kreuzungspreis, Preisweg O→L→H→C bei grüner / O→H→L→C bei roter Kerze, mehrere Kreuzungen in einer Kerze zählen netto" if p["signal"] == "intrabar" else "Kerzenschluss, Einstieg zum Schlusskurs")
                 + (f"), ZUSÄTZLICH Einstieg VOR der Kreuzung (EMA-Abstand ≤ {p['pre_gap']:g} % und schrumpft um ≥ {p['pre_speed']:g} % je Kerze, zum Schlusskurs, je Annäherung einmal), " if p["pre"] else "), ")
                 + f"Gegenkreuzung schließt und dreht, Richtung {ep['direction']}. {tp_txt}. Sonst kein SL. {counts['long']} Long-/{counts['short']} Short-Einstiege. "
                 + f"TP/SL intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst). Die ersten {warm} Kerzen sind Einlaufzeit der EMAs und werden nicht gehandelt.",
@@ -520,6 +529,7 @@ ET_MC_PARAMS = {
     "fast": ("et_fast", int, 0, True), "slow": ("et_slow", int, 0, True),
     "tp1_usd": ("et_tp1_usd", float, 2, False), "tp1_pct": ("et_tp1_pct", float, 0, False),
     "be_plus": ("et_be_plus_usd", float, 2, False),
+    "cross_buf": ("et_cross_buf", float, 3, True),
     "pre_gap": ("et_pre_gap", float, 3, True), "pre_speed": ("et_pre_speed", float, 3, True),
 }
 _ZERO_OK = ("tp1_usd", "be_plus")
@@ -567,7 +577,7 @@ def _mc_compute(candles, cfg, combos, start_i, top_n, deadline):
         for k, v in over.items():
             c2[ET_MC_PARAMS[k][0]] = v
         p = et_params(c2)
-        key = (p["fast"], p["slow"], p["signal"], p["pre"], p["pre_gap"], p["pre_speed"])
+        key = (p["fast"], p["slow"], p["signal"], p["buf"], p["pre"], p["pre_gap"], p["pre_speed"])
         if key not in cache:
             _ef, _es, b_, s_, e_ = et_signals(candles[1], candles[2], candles[3], c, p)
             cache[key] = (b_, s_, e_)
@@ -598,6 +608,8 @@ async def run_et_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
             lo, hi = sorted((typ(a), typ(b_)))
             if (k in _ZERO_OK and lo < 0) or (k not in _ZERO_OK and lo <= 0):
                 return {"error": "Alle Bereiche müssen größer als 0 sein (TP1 $ darf 0 sein = aus)."}
+            if k == "cross_buf" and et_params(cfg)["signal"] != "intrabar":
+                return {"error": "Der Puffer wirkt nur beim Signal-Zeitpunkt „In der Kerze“."}
             if k in ("pre_gap", "pre_speed") and not et_params(cfg)["pre"]:
                 return {"error": "Abstand/Annäherung lassen sich nur testen, wenn „Einstieg vor der Kreuzung“ eingeschaltet ist."}
             if k == "tp1_pct" and hi > 100:
