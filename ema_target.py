@@ -17,7 +17,7 @@ import itertools
 import random
 
 GB = None
-HALF_DAYS = 14       # max. Tage fuer halbe-Minuten-Zeitrahmen (1s-Daten -> 30s-Kerzen -> Zeitrahmen)
+HALF_DAYS = 30       # max. Tage fuer halbe-Minuten-Zeitrahmen (1s-Daten -> 30s-Kerzen -> Zeitrahmen)
 
 
 def _g():
@@ -42,6 +42,9 @@ def et_params(cfg):
         "slow": max(1, min(500, int(_f(cfg, "et_slow", 21)))),
         "tp1_usd": max(0.0, _f(cfg, "et_tp1_usd", 0)),
         "tp1_pct": max(1.0, min(100.0, _f(cfg, "et_tp1_pct", 50))),
+        "pre": str(cfg.get("et_pre", "off")).lower() in ("1", "true", "yes", "on"),
+        "pre_gap": max(0.0, _f(cfg, "et_pre_gap", 0.05)),        # max. Abstand der EMAs in % vom Preis
+        "pre_speed": max(0.0, _f(cfg, "et_pre_speed", 0.01)),    # min. Annaeherung je Kerze in % vom Preis
         "signal": "intrabar" if str(cfg.get("et_signal", "close")).lower() in ("intrabar", "bar", "tick", "in_kerze") else "close",
     }
 
@@ -117,12 +120,54 @@ def et_intrabar(o, h, l, c, fast, slow):
     return ef, es, buy, sell, epx
 
 
+def et_apply_pre(ef, es, c, buy, sell, p):
+    """Einstieg VOR der Kreuzung: Die EMAs liegen noch auseinander (kein Kreuz), der Abstand ist <= pre_gap (% vom Preis) UND er schrumpft
+    um mindestens pre_speed (% vom Preis) gegenueber der Vorkerze -> Einstieg zum Schlusskurs in Richtung der erwarteten Kreuzung
+    (schnelle EMA unter der langsamen und naehert sich von unten -> BUY, umgekehrt SELL). Je Annaeherungs-Phase nur EIN Vor-Einstieg; die echte
+    Kreuzung danach wird dann nicht noch einmal gehandelt. -> (buy, sell, pre_buy, pre_sell)"""
+    n = len(c)
+    nb, ns = list(buy), list(sell)
+    pb, ps = [False] * n, [False] * n
+    fired = None
+    for i in range(1, n):
+        if ef[i] is None or es[i] is None or ef[i - 1] is None or es[i - 1] is None:
+            continue
+        d, d1 = ef[i] - es[i], ef[i - 1] - es[i - 1]
+        if nb[i] or ns[i]:                                  # echte Kreuzung beendet die Phase
+            dirn = 1 if nb[i] else -1
+            if fired == dirn:                               # dafuer schon vor der Kreuzung eingestiegen -> nicht doppelt
+                nb[i] = ns[i] = False
+            fired = None
+            continue
+        if d == 0 or d1 == 0 or (d > 0) != (d1 > 0) or fired is not None:
+            continue
+        gap = abs(d) / c[i] * 100.0
+        speed = (abs(d1) / c[i - 1] - abs(d) / c[i]) * 100.0
+        if gap <= p["pre_gap"] and speed >= p["pre_speed"] and speed > 0:
+            if d < 0:
+                nb[i], pb[i], fired = True, True, 1
+            else:
+                ns[i], ps[i], fired = True, True, -1
+    return nb, ns, pb, ps
+
+
 def et_signals(o, h, l, c, p):
-    """-> (ema_fast, ema_slow, buy, sell, entry_px oder None) je nach Signal-Zeitpunkt (Kerzenschluss / in der Kerze)."""
+    """-> (ema_fast, ema_slow, buy, sell, entry_px oder None) je nach Signal-Zeitpunkt (Kerzenschluss / in der Kerze), optional mit Vor-Kreuzungs-Einstieg."""
     if p.get("signal") == "intrabar":
-        return et_intrabar(o, h, l, c, p["fast"], p["slow"])
-    ef, es, b_, s_ = et_series(c, p["fast"], p["slow"])
-    return ef, es, b_, s_, None
+        ef, es, b_, s_, e_ = et_intrabar(o, h, l, c, p["fast"], p["slow"])
+    else:
+        ef, es, b_, s_ = et_series(c, p["fast"], p["slow"])
+        e_ = None
+    if p.get("pre"):
+        b_, s_, _pb, _ps = et_apply_pre(ef, es, c, b_, s_, p)
+    return ef, es, b_, s_, e_
+
+
+def et_pre_flags(c, p):
+    """Nur die Vor-Kreuzungs-Signale (ohne echte Kreuzungen) -> (ema_fast, ema_slow, pre_buy, pre_sell). Fuer Live im Modus 'in der Kerze' und fuer den Chart."""
+    ef, es, b_, s_ = et_series(c, p["fast"], p["slow"])      # echte Kreuzungen beenden jeweils die Annaeherungs-Phase
+    _nb, _ns, pb, ps = et_apply_pre(ef, es, c, b_, s_, p)
+    return ef, es, pb, ps
 
 
 def et_ladder(direction, entry, size, cfg):
@@ -139,9 +184,10 @@ def et_ladder(direction, entry, size, cfg):
 # ----------------------------------------------------------------------------
 _C30 = {}          # Symbol -> 30-Sekunden-Kerzen (aus 1s-Kerzen von Binance gebaut, nur vollstaendige)
 _C30_LOCK = {}
+_C30_MSG = {}      # Symbol -> Hinweis, falls das Laden noch nicht fertig ist
 
 
-async def _fetch_30s(symbol, days):
+async def _fetch_30s(symbol, days, budget=70):
     """30s-Kerzen der letzten `days` Tage. Die 1s-Kerzen werden seitenweise geholt und sofort zu 30s verdichtet (spart Speicher);
     bei jedem weiteren Aufruf werden nur die neuen Sekunden nachgeladen. Alle halben Minuten (90s, 150s ...) sind Vielfache von 30s."""
     from hosskombi import hk_fetch_range, _agg_vol
@@ -153,10 +199,13 @@ async def _fetch_30s(symbol, days):
         if c is None or c["lo"] > start_ms:
             c = {"ts": [], "o": [], "h": [], "l": [], "c": [], "v": [], "lo": start_ms, "hi": start_ms}
             _C30[symbol] = c
-        CH = 24_000_000                      # 24000 s je Block, 3 Bloecke parallel
+        CH = 24_000_000                      # 24000 s je Block, 5 Bloecke parallel
+        t_start = time.time()
         while c["hi"] < end_ms:
+            if time.time() - t_start > budget:      # Zeitlimit der Anfrage: Fortschritt bleibt gespeichert, naechster Klick macht weiter
+                break
             spans, a = [], c["hi"]
-            for _ in range(3):
+            for _ in range(5):
                 if a >= end_ms:
                     break
                 b_ = min(a + CH, end_ms)
@@ -172,7 +221,9 @@ async def _fetch_30s(symbol, days):
                     for kk, key in enumerate(("ts", "o", "h", "l", "c", "v")):
                         c[key].extend(g[kk])
                 c["hi"] = b_
-        cut = end_ms - 16 * 86400_000          # aelteres als 16 Tage wird verworfen
+        got_d = max(0.0, (c["hi"] - start_ms) / 86400_000)
+        _C30_MSG[symbol] = (f"Die 1-Sekunden-Daten werden noch geladen ({got_d:.1f} von {days:.1f} Tagen) - bitte in ca. einer Minute nochmal starten, es geht dort weiter." if c["hi"] < end_ms else "")
+        cut = end_ms - 32 * 86400_000          # aelteres als 32 Tage wird verworfen
         if c["lo"] < cut and c["ts"]:
             import bisect
             ix = bisect.bisect_left(c["ts"], cut)
@@ -189,7 +240,7 @@ async def _fetch_half(symbol, res, n):
     from hosskombi import _agg_vol
     rs = _g()._res_seconds(res)
     c = await _fetch_30s(symbol, (n + 4) * rs / 86400)
-    if not c or not c["ts"]:
+    if not c or not c["ts"] or c["hi"] < int(time.time() * 1000) - 180_000:
         return None
     ix = bisect.bisect_left(c["ts"], c["ts"][-1] - (n + 4) * rs * 1000)
     d = _agg_vol(tuple(c[k][ix:] for k in ("ts", "o", "h", "l", "c", "v")), rs)
@@ -254,6 +305,7 @@ async def et_step(symbol):
             G.debug_log(f"⏸️ [{symbol}] EMA Target pausiert (Bot nicht gestartet) - Stop und dann Start drücken")
         st["et_last_ts"] = None
         st["et_ldir"] = None
+        st["et_pre_dir"] = None
         _ET_CACHE.pop(symbol, None)
         return
     p = et_params(cfg)
@@ -274,8 +326,11 @@ async def et_step(symbol):
             if age <= 300 + res_s and plausible:
                 key = (ts[-1], _et_key(cfg))
                 if cache is None or cache.get("key") != key:
-                    ef, es, buy, sell = await asyncio.to_thread(et_series, c, p["fast"], p["slow"])
-                    cache = {"key": key, "ts": ts, "c": c, "buy": buy, "sell": sell, "ef": ef[-1], "es": es[-1]}
+                    ef, es, buy, sell, _e = await asyncio.to_thread(et_signals, got[1], got[2], got[3], c, dict(p, signal="close"))
+                    pb = ps = None
+                    if p["pre"]:
+                        _x, _y, pb, ps = await asyncio.to_thread(et_pre_flags, c, p)
+                    cache = {"key": key, "ts": ts, "c": c, "buy": buy, "sell": sell, "ef": ef[-1], "es": es[-1], "pb": pb, "ps": ps}
                     _ET_CACHE[symbol] = cache
     if cache is None:
         return
@@ -292,10 +347,24 @@ async def et_step(symbol):
         if prev is None:
             st["et_ldir"] = cur
             st["et_hb"] = now
+            st["et_pre_ts"] = ts[-1]
+            st["et_pre_dir"] = None
             G.debug_log(f"🟢 [{symbol}] EMA Target gestartet ({resolution}, EMA {p['fast']}/{p['slow']}, Kreuzung IN der Kerze): EMA {p['fast']} liegt {'über' if cur == 'long' else 'unter'} EMA {p['slow']}, wartet auf die nächste Kreuzung")
             return
+        if p["pre"] and cache.get("pb") is not None and ts[-1] > st.get("et_pre_ts", ts[-1]):      # neue Kerze zu: Einstieg VOR der Kreuzung pruefen
+            st["et_pre_ts"] = ts[-1]
+            pdir = "long" if cache["pb"][-1] else "short" if cache["ps"][-1] else None
+            if pdir is not None:
+                st["et_pre_dir"] = pdir
+                G.debug_log(f"🧩 [{symbol}] EMA Target (vor der Kreuzung): EMAs nähern sich schnell -> {'BUY' if pdir == 'long' else 'SELL'} @ {price}")
+                await G._ea_signal(symbol, pdir, False, False, price, None, "Vor der Kreuzung")
         if cur is not None and cur != prev:
             st["et_ldir"] = cur
+            if st.get("et_pre_dir") == cur:             # dafuer schon vor der Kreuzung eingestiegen
+                st["et_pre_dir"] = None
+                G.debug_log(f"🧩 [{symbol}] EMA Target (in der Kerze): Kreuzung {'nach oben' if cur == 'long' else 'nach unten'} - schon vor der Kreuzung eingestiegen, kein zweiter Einstieg")
+                return
+            st["et_pre_dir"] = None
             G.debug_log(f"🧩 [{symbol}] EMA Target (in der Kerze): EMA {p['fast']} kreuzt {'über' if cur == 'long' else 'unter'} EMA {p['slow']} -> {'BUY' if cur == 'long' else 'SELL'} @ {price}")
             await G._ea_signal(symbol, cur, False, False, price, None, "In der Kerze")
         elif now - st.get("et_hb", 0.0) > 300:
@@ -319,8 +388,9 @@ async def et_step(symbol):
         if tri is None:
             continue
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
-        G.debug_log(f"🧩 [{symbol}] EMA Target: EMA {p['fast']} kreuzt {'über' if tri == 'long' else 'unter'} EMA {p['slow']} -> {'BUY' if tri == 'long' else 'SELL'} @ {px}")
-        await G._ea_signal(symbol, tri, False, False, px, None, "Kerzenschluss")
+        is_pre = bool(cache.get("pb") and (cache["pb"][i] or cache["ps"][i]))
+        G.debug_log(f"🧩 [{symbol}] EMA Target: " + (f"EMAs nähern sich schnell (vor der Kreuzung) -> {'BUY' if tri == 'long' else 'SELL'} @ {px}" if is_pre else f"EMA {p['fast']} kreuzt {'über' if tri == 'long' else 'unter'} EMA {p['slow']} -> {'BUY' if tri == 'long' else 'SELL'} @ {px}"))
+        await G._ea_signal(symbol, tri, False, False, px, None, "Vor der Kreuzung" if is_pre else "Kerzenschluss")
 
 
 # ----------------------------------------------------------------------------
@@ -348,7 +418,7 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
             sec_txt = f"Bei halben Minuten ({resolution}) werden die Kerzen aus 1-Sekunden-Daten (zu 30s verdichtet) gebaut: der Backtest ist auf {HALF_DAYS} Tage begrenzt. "
     got = await _fetch(symbol, cfg, resolution, want)
     if not got or len(got[4]) < warm + 50:
-        return {"error": f"Zu wenig Kerzen erhalten (Quelle: Binance). Für EMA {p['fast']}/{p['slow']} werden mindestens {warm + 50} gebraucht."}
+        return {"error": _C30_MSG.get(symbol) or f"Zu wenig Kerzen erhalten (Quelle: Binance). Für EMA {p['fast']}/{p['slow']} werden mindestens {warm + 50} gebraucht."}
     ts, o, h, l, c = got[0], got[1], got[2], got[3], got[4]
     n = len(c)
     ef, es, buy, sell, epx = await asyncio.to_thread(et_signals, o, h, l, c, p)
@@ -369,9 +439,9 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
         "candles_processed": n, "candle_cap": max_candles, "cache_used": False,
         "note": f"{short_txt}EMA TARGET: BUY wenn EMA {p['fast']} über EMA {p['slow']} kreuzt, SELL bei Kreuzung nach unten ("
                 + ("IN der Kerze: Einstieg zum Kreuzungspreis, Preisweg O→L→H→C bei grüner / O→H→L→C bei roter Kerze, mehrere Kreuzungen in einer Kerze zählen netto" if p["signal"] == "intrabar" else "Kerzenschluss, Einstieg zum Schlusskurs")
-                + "), "
-                f"Gegenkreuzung schließt und dreht, Richtung {ep['direction']}. {tp_txt}. Sonst kein SL. {counts['long']} Long-/{counts['short']} Short-Einstiege. "
-                f"TP/SL intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst). Die ersten {warm} Kerzen sind Einlaufzeit der EMAs und werden nicht gehandelt.",
+                + (f"), ZUSÄTZLICH Einstieg VOR der Kreuzung (EMA-Abstand ≤ {p['pre_gap']:g} % und schrumpft um ≥ {p['pre_speed']:g} % je Kerze, zum Schlusskurs, je Annäherung einmal), " if p["pre"] else "), ")
+                + f"Gegenkreuzung schließt und dreht, Richtung {ep['direction']}. {tp_txt}. Sonst kein SL. {counts['long']} Long-/{counts['short']} Short-Einstiege. "
+                + f"TP/SL intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst). Die ersten {warm} Kerzen sind Einlaufzeit der EMAs und werden nicht gehandelt.",
         "signals_buy": counts["long"], "signals_sell": counts["short"],
         "stats": stats,
         "stats_long": G.summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
@@ -392,6 +462,9 @@ async def et_chart_payload(symbol, cfg, tf):
     ts, o, h, l, c = got[0], got[1], got[2], got[3], got[4]
     m = len(c)
     ef, es, buy, sell, epx = await asyncio.to_thread(et_signals, o, h, l, c, p)
+    pre_b = pre_s = None
+    if p["pre"]:
+        _x, _y, pre_b, pre_s = await asyncio.to_thread(et_pre_flags, c, p)
     direction = str(cfg.get("et_direction", "both"))
     margin, lev = float(cfg.get("margin", 100)), float(cfg.get("leverage", 10))
     sig_idx = [i for i in range(m) if buy[i] or sell[i]]
@@ -400,7 +473,8 @@ async def et_chart_payload(symbol, cfg, tf):
         dname = "long" if buy[i] else "short"
         d1 = 1 if dname == "long" else -1
         px_i = epx[i] if (epx is not None and epx[i] is not None) else c[i]
-        markers.append({"time": ts[i] // 1000, "kind": dname, "price": px_i, "text": "▲ BUY" if d1 == 1 else "▼ SELL"})
+        is_pre = bool(pre_b and (pre_b[i] or pre_s[i]))
+        markers.append({"time": ts[i] // 1000, "kind": dname, "price": px_i, "text": ("▲ BUY vor" if d1 == 1 else "▼ SELL vor") if is_pre else ("▲ BUY" if d1 == 1 else "▼ SELL")})
         if direction in ("long", "short") and dname != direction:
             continue
         entry = px_i
@@ -436,6 +510,7 @@ async def et_chart_payload(symbol, cfg, tf):
 ET_MC_PARAMS = {
     "fast": ("et_fast", int, 0, True), "slow": ("et_slow", int, 0, True),
     "tp1_usd": ("et_tp1_usd", float, 2, False), "tp1_pct": ("et_tp1_pct", float, 0, False),
+    "pre_gap": ("et_pre_gap", float, 3, True), "pre_speed": ("et_pre_speed", float, 3, True),
 }
 _ZERO_OK = ("tp1_usd",)
 
@@ -482,7 +557,7 @@ def _mc_compute(candles, cfg, combos, start_i, top_n, deadline):
         for k, v in over.items():
             c2[ET_MC_PARAMS[k][0]] = v
         p = et_params(c2)
-        key = (p["fast"], p["slow"], p["signal"])
+        key = (p["fast"], p["slow"], p["signal"], p["pre"], p["pre_gap"], p["pre_speed"])
         if key not in cache:
             _ef, _es, b_, s_, e_ = et_signals(candles[1], candles[2], candles[3], c, p)
             cache[key] = (b_, s_, e_)
@@ -513,6 +588,8 @@ async def run_et_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
             lo, hi = sorted((typ(a), typ(b_)))
             if (k in _ZERO_OK and lo < 0) or (k not in _ZERO_OK and lo <= 0):
                 return {"error": "Alle Bereiche müssen größer als 0 sein (TP1 $ darf 0 sein = aus)."}
+            if k in ("pre_gap", "pre_speed") and not et_params(cfg)["pre"]:
+                return {"error": "Abstand/Annäherung lassen sich nur testen, wenn „Einstieg vor der Kreuzung“ eingeschaltet ist."}
             if k == "tp1_pct" and hi > 100:
                 return {"error": "TP1 % darf höchstens 100 sein."}
             if k in ("fast", "slow") and hi > 500:
@@ -538,7 +615,7 @@ async def run_et_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
             note = f"Halbe Minuten ({resolution}) kommen aus 1-Sekunden-Daten: getestet werden höchstens {HALF_DAYS} Tage. "
     got = await _fetch(symbol, cfg, resolution, want)
     if not got:
-        return {"error": "Keine Kerzen erhalten."}
+        return {"error": _C30_MSG.get(symbol) or "Keine Kerzen erhalten."}
     candles = tuple(got[:5])
     n = len(candles[4])
     if n > G.GB_MC_MAX_CANDLES:
@@ -662,8 +739,8 @@ async def run_et_tf_montecarlo(symbol, cfg, days, resolutions, exclude_top_n=1):
         from hosskombi import _agg_vol
         eff_days = min(days, HALF_DAYS)
         c30 = await _fetch_30s(symbol, eff_days)
-        if not c30 or len(c30["ts"]) < 400:
-            return {"error": "Zu wenig 1-Sekunden-Kerzen erhalten (Binance)."}
+        if not c30 or len(c30["ts"]) < 400 or c30["hi"] < int(time.time() * 1000) - 180_000:
+            return {"error": _C30_MSG.get(symbol) or "Zu wenig 1-Sekunden-Kerzen erhalten (Binance)."}
         base30 = tuple(list(c30[k]) for k in ("ts", "o", "h", "l", "c", "v"))
         hi30 = c30["hi"]
         note = f"Halbe Minuten dabei: alle Zeiteinheiten werden aus 1-Sekunden-Kerzen gebildet, daher höchstens {HALF_DAYS} Tage (geladen: {round(eff_days, 1)})."
