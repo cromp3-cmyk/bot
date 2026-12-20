@@ -1419,7 +1419,12 @@ EA_RES_OK = GB_TF_LIST
 
 def _ea_res_ok(res):
     """Erlaubt sind die Sekunden-Zeitrahmen des Bots (5s..45s), beliebige Minuten (z.B. 8m, 24m, 110m) und Stunden (1h, 4h)."""
-    return isinstance(res, str) and (res in SUB_MINUTE_RESOLUTIONS or re.fullmatch(r"\d{1,4}[mh]", res) is not None)
+    if not isinstance(res, str):
+        return False
+    if res in SUB_MINUTE_RESOLUTIONS or re.fullmatch(r"\d{1,4}[mh]", res) is not None:
+        return True
+    m = re.fullmatch(r"(\d{2,4})s", res)       # halbe Minuten (90s = 1,5 min, 150s = 2,5 min ...): aus 1s-Kerzen gebaut
+    return m is not None and int(m.group(1)) >= 60 and int(m.group(1)) % 30 == 0
 
 
 def _ea_cfg(cfg):

@@ -13,8 +13,11 @@ Positionsverwaltung und Backtest-Simulation kommen aus der gemeinsamen EMA-Winke
 """
 import time
 import asyncio
+import itertools
+import random
 
 GB = None
+HALF_DAYS = 3        # max. Tage fuer halbe-Minuten-Zeitrahmen (1s-Daten)
 
 
 def _g():
@@ -148,7 +151,7 @@ async def et_step(symbol):
     last = st.get("et_last_ts")
     cache = _ET_CACHE.get(symbol)
     if cache is None or last is None or ((res_s <= 60 or (now % res_s) < 8) and now - st.get("et_fetch_t", 0.0) >= 4):
-        got = await _fetch(symbol, cfg, resolution, et_warm(p) + 300)
+        got = await _fetch(symbol, cfg, resolution, et_warm(p) + (40 if (res_s > 60 and res_s % 60) else 300))
         st["et_fetch_t"] = now
         if got and len(got[4]) > et_warm(p) + 3:
             ts, c = got[0], got[4]
@@ -202,6 +205,11 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
     if res_s < 60 and want > 20000:
         want = 20000
         sec_txt = f"Bei Sekunden-Zeitrahmen ist der Backtest auf {want} Kerzen (≈ {want * res_s / 86400:.1f} Tage) begrenzt. "
+    if res_s > 60 and res_s % 60:       # halbe Minuten kommen aus 1s-Kerzen -> begrenzt
+        cap = int(HALF_DAYS * 86400 // res_s) + warm
+        if want > cap:
+            want = cap
+            sec_txt = f"Bei halben Minuten ({resolution}) werden die Kerzen aus 1-Sekunden-Daten gebaut: der Backtest ist auf {HALF_DAYS} Tage begrenzt. "
     got = await _fetch(symbol, cfg, resolution, want)
     if not got or len(got[4]) < warm + 50:
         return {"error": f"Zu wenig Kerzen erhalten (Quelle: Binance). Für EMA {p['fast']}/{p['slow']} werden mindestens {warm + 50} gebraucht."}
@@ -239,7 +247,8 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
 # ----------------------------------------------------------------------------
 async def et_chart_payload(symbol, cfg, tf):
     p = et_params(cfg)
-    got = await _fetch(symbol, cfg, tf, 1000)
+    _s = _g()._res_seconds(tf)
+    got = await _fetch(symbol, cfg, tf, 250 if (_s > 60 and _s % 60) else 1000)     # halbe Minuten: aus 1s-Daten, daher weniger Kerzen
     if not got or len(got[4]) < et_warm(p) + 5:
         return None
     ts, o, h, l, c = got[0], got[1], got[2], got[3], got[4]
@@ -279,3 +288,288 @@ async def et_chart_payload(symbol, cfg, tf):
              {"key": "et_slow", "label": f"EMA {p['slow']}", "data": [{"time": ts[i] // 1000, "value": round(es[i], 8)} for i in range(m) if es[i] is not None]}]
     return {"lb_trades": lb, "candles": candles, "wt1": [], "wt2": [], "markers": markers[-300:], "levels": [], "boxes": [], "gb_lines": lines,
             "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": m}
+
+
+# ----------------------------------------------------------------------------
+# Monte Carlo (Werte) + Zeiteinheiten
+# ----------------------------------------------------------------------------
+# key: (cfg-Name, Typ, Nachkommastellen, wirkt auf Signale?)
+ET_MC_PARAMS = {
+    "fast": ("et_fast", int, 0, True), "slow": ("et_slow", int, 0, True),
+    "tp1_usd": ("et_tp1_usd", float, 2, False), "tp1_pct": ("et_tp1_pct", float, 0, False),
+}
+_ZERO_OK = ("tp1_usd",)
+
+
+def _split(trades, split_ts, top_n):
+    G = _g()
+    stt = G.summarize_backtest_trades(trades, top_n)
+    tr = G.summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) < split_ts], top_n)
+    te = G.summarize_backtest_trades([t for t in trades if t.get("entry_ts", 0) >= split_ts], top_n)
+    return stt, tr, te
+
+
+def _row(over, stt, tr, te):
+    out = {ET_MC_PARAMS[k][0]: over.get(k) for k in ET_MC_PARAMS}
+    out.update({"trades": stt["trades"], "win_rate_pct": stt["win_rate_pct"], "total_pnl_usd": stt["total_pnl_usd"],
+                "total_pnl_excl_top_n_usd": stt["total_pnl_excl_top_n_usd"], "max_drawdown_usd": stt["max_drawdown_usd"],
+                "pnl_train": tr["total_pnl_usd"], "pnl_test": te["total_pnl_usd"], "trades_test": te["trades"]})
+    return out
+
+
+def _simulate(candles, cfg, series, start_i):
+    """Eine Simulation mit fertigen Signalen (buy, sell) und den et_*-Werten aus cfg -> Trades."""
+    G = _g()
+    n = len(candles[4])
+    margin, leverage = float(cfg["margin"]), float(cfg["leverage"])
+
+    def lv_fn(direction, price, i):
+        return et_ladder(direction, price, (margin * leverage) / price, cfg)
+
+    sig = (series[0], series[1], None, [False] * n, [False] * n, None, None)
+    trades, _cnt = G._ea_simulate(candles, cfg, G._ea_params(cfg), sig, start_i, lv_fn)
+    return trades
+
+
+def _mc_compute(candles, cfg, combos, start_i, top_n, deadline):
+    G = _g()
+    ts, c = candles[0], candles[4]
+    n = len(c)
+    split_ts = ts[start_i + int((n - start_i) * (1 - G.GB_MC_TEST_FRACTION))]
+    cache = {}
+
+    def run_one(over):
+        c2 = dict(cfg)
+        for k, v in over.items():
+            c2[ET_MC_PARAMS[k][0]] = v
+        p = et_params(c2)
+        key = (p["fast"], p["slow"])
+        if key not in cache:
+            _ef, _es, b_, s_ = et_series(c, p["fast"], p["slow"])
+            cache[key] = (b_, s_)
+        trades = _simulate(candles, c2, cache[key], start_i)
+        stt, tr, te = _split(trades, split_ts, top_n)
+        return _row(over, stt, tr, te)
+
+    out = []
+    for over in combos:
+        if time.time() > deadline:
+            break
+        out.append(run_one(over))
+        if len(cache) > 60:
+            cache.clear()
+    return out, run_one({})
+
+
+async def run_et_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed=None, max_dd_usd=0.0):
+    G = _g()
+    if not vary:
+        return {"error": "Bitte mindestens einen Wert zum Variieren auswählen."}
+    ranges = {}
+    try:
+        for k, (a, b_) in vary.items():
+            if k not in ET_MC_PARAMS:
+                return {"error": f"Unbekannter Wert '{k}'."}
+            typ = ET_MC_PARAMS[k][1]
+            lo, hi = sorted((typ(a), typ(b_)))
+            if (k in _ZERO_OK and lo < 0) or (k not in _ZERO_OK and lo <= 0):
+                return {"error": "Alle Bereiche müssen größer als 0 sein (TP1 $ darf 0 sein = aus)."}
+            if k == "tp1_pct" and hi > 100:
+                return {"error": "TP1 % darf höchstens 100 sein."}
+            if k in ("fast", "slow") and hi > 500:
+                return {"error": "EMA-Längen dürfen höchstens 500 sein."}
+            ranges[k] = (lo, hi)
+    except (TypeError, ValueError):
+        return {"error": "Ungültige Bereiche für die Parameter."}
+    bp = et_params(cfg)
+    resolution = _res(cfg)
+    res_s = G._res_seconds(resolution)
+    max_candles = G.BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+    max_fast = ranges["fast"][1] if "fast" in ranges else bp["fast"]
+    max_slow = ranges["slow"][1] if "slow" in ranges else bp["slow"]
+    warm = max(max_fast, max_slow) * 3 + 10
+    want = int(min(max_candles, max(1, days * 86400 // res_s) + warm))
+    note = ""
+    if res_s < 60:
+        want = min(want, 5000)
+    elif res_s % 60:
+        cap = int(HALF_DAYS * 86400 // res_s) + warm
+        if want > cap:
+            want = cap
+            note = f"Halbe Minuten ({resolution}) kommen aus 1-Sekunden-Daten: getestet werden höchstens {HALF_DAYS} Tage. "
+    got = await _fetch(symbol, cfg, resolution, want)
+    if not got:
+        return {"error": "Keine Kerzen erhalten."}
+    candles = tuple(got[:5])
+    n = len(candles[4])
+    if n > G.GB_MC_MAX_CANDLES:
+        candles = tuple(x[-G.GB_MC_MAX_CANDLES:] for x in candles)
+        note += f"Hinweis: aus Speichergründen wurden nur die jüngsten {G.GB_MC_MAX_CANDLES} von {n} Kerzen getestet. "
+        n = G.GB_MC_MAX_CANDLES
+    ts = candles[0]
+    start_i = warm
+    if n < start_i + 300:
+        return {"error": f"Zu wenig Kerzen: {n} erhalten, nötig sind ~{start_i} Einlaufzeit + 300 zum Testen. Mehr Tage wählen."}
+    runs = max(1, min(G.GB_MC_MAX_RUNS, int(runs)))
+    keys = sorted(ranges)
+    axes, space = {}, 1
+    for k in keys:
+        lo, hi = ranges[k]
+        typ, dec = ET_MC_PARAMS[k][1], ET_MC_PARAMS[k][2]
+        if typ is int:
+            vals = list(range(lo, hi + 1))
+        else:
+            step = 10 ** -dec
+            vals = [round(lo + i * step, dec) for i in range(int(round((hi - lo) / step)) + 1)] if dec > 0 else [float(x) for x in range(int(lo), int(hi) + 1)]
+        axes[k] = vals
+        space *= len(vals)
+    base_dir = bp["fast"] < bp["slow"]
+
+    def ok(over):
+        f = over.get("fast", bp["fast"])
+        sl = over.get("slow", bp["slow"])
+        return f != sl and ((f < sl) == base_dir)       # schnelle bleibt schnell (sonst drehen sich Kauf und Verkauf um)
+
+    combos = []
+    if space <= runs + 1:
+        for tup in itertools.product(*(axes[k] for k in keys)):
+            o_ = dict(zip(keys, tup))
+            if ok(o_):
+                combos.append(o_)
+        note = (f"Raster: alle {space} Kombinationen werden getestet. " + note).strip()
+    else:
+        rng = random.Random(seed)
+        seen = set()
+        for _ in range(runs * 30):
+            if len(combos) >= runs:
+                break
+            o_ = {k: rng.choice(axes[k]) for k in keys}
+            key = tuple(o_[k] for k in keys)
+            if key not in seen and ok(o_):
+                seen.add(key)
+                combos.append(o_)
+        note = (f"Zufall: {len(combos)} von {space} möglichen Kombinationen gezogen. " + note).strip()
+    if not combos:
+        return {"error": "Keine gültige Kombination: die schnelle EMA muss kürzer bleiben als die langsame (Bereiche prüfen)."}
+    deadline = time.time() + G.GB_MC_TIME_BUDGET
+    results, baseline = await asyncio.to_thread(_mc_compute, candles, cfg, combos, start_i, exclude_top_n, deadline)
+    reliable = [r for r in results if r["trades"] >= G.GB_MC_MIN_RELIABLE_TRADES]
+    robust = [r for r in reliable if r["pnl_train"] > 0 and r["pnl_test"] > 0 and r["trades_test"] >= 3]
+    best = sorted(results, key=lambda r: (r["trades"] >= G.GB_MC_MIN_RELIABLE_TRADES, r["total_pnl_usd"]), reverse=True)
+    worst = sorted(results, key=lambda r: r["total_pnl_usd"])
+    lowdd = []
+    for r in reliable:
+        dd = abs(r["max_drawdown_usd"] or 0)
+        if r["total_pnl_usd"] <= 0 or (max_dd_usd > 0 and dd > max_dd_usd):
+            continue
+        lowdd.append(dict(r, pnl_dd_ratio=round(r["total_pnl_usd"] / dd, 2) if dd > 0 else 999.0))
+    lowdd.sort(key=lambda r: (r["pnl_dd_ratio"], r["pnl_test"]), reverse=True)
+    pnls = sorted(r["total_pnl_usd"] for r in reliable)
+    if len(results) < len(combos):
+        note += f" Zeitlimit erreicht: nur {len(results)} von {len(combos)} Kombinationen geschafft - Zeitraum verkürzen."
+    return {
+        "symbol": symbol, "resolution": resolution, "exit_mode": "flip",
+        "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1), "usable_days": round((ts[-1] - ts[start_i]) / 86_400_000, 1),
+        "candles_processed": n, "min_reliable_trades": G.GB_MC_MIN_RELIABLE_TRADES,
+        "combos_tested": len(results), "combos_requested": len(combos), "test_fraction_pct": int(G.GB_MC_TEST_FRACTION * 100),
+        "varied": [ET_MC_PARAMS[k][0] for k in ET_MC_PARAMS if k in ranges], "note": note, "baseline": baseline,
+        "profitable_pct": round(sum(1 for x in pnls if x > 0) / len(pnls) * 100, 1) if pnls else 0,
+        "median_pnl_usd": round(pnls[len(pnls) // 2], 2) if pnls else 0,
+        "robust_count": len(robust), "lowdd_count": len(lowdd), "max_dd_limit": max_dd_usd,
+        "lowdd_results": lowdd[:30], "robust_results": sorted(robust, key=lambda r: r["pnl_test"], reverse=True)[:30], "results": best[:30], "worst_results": worst[:20],
+    }
+
+
+def _tf_one(c, res, res_s, cfg, window_start, split_ts, top_n):
+    G = _g()
+    p = et_params(cfg)
+    ts = c[0]
+    start_i = next((i for i, t in enumerate(ts) if t >= window_start), len(ts))
+    if len(c[4]) < et_warm(p) + 20 or len(c[4]) - start_i < 20:
+        return None
+    _ef, _es, b_, s_ = et_series(c[4], p["fast"], p["slow"])
+    trades = _simulate(tuple(c[:5]), cfg, (b_, s_), start_i)
+    stt, tr, te = _split(trades, split_ts, top_n)
+    dd = abs(stt["max_drawdown_usd"] or 0)
+    return {"resolution": res, "minutes": round(res_s / 60, 2), "candles": len(c[4]) - start_i, "trades": stt["trades"], "win_rate_pct": stt["win_rate_pct"],
+            "total_pnl_usd": stt["total_pnl_usd"], "total_pnl_excl_top_n_usd": stt["total_pnl_excl_top_n_usd"],
+            "max_drawdown_usd": stt["max_drawdown_usd"], "pnl_dd_ratio": round(stt["total_pnl_usd"] / dd, 2) if dd > 0 else None,
+            "pnl_train": tr["total_pnl_usd"], "pnl_test": te["total_pnl_usd"], "trades_test": te["trades"],
+            "robust": 1 if (tr["total_pnl_usd"] > 0 and te["total_pnl_usd"] > 0 and te["trades"] >= 3) else 0}
+
+
+async def run_et_tf_montecarlo(symbol, cfg, days, resolutions, exclude_top_n=1):
+    """Gleiche Einstellungen (EMAs, TP1 ...) auf mehreren Zeiteinheiten im selben Zeitfenster. Ganze Minuten kommen aus 1m-Kerzen;
+    sind halbe Minuten (90s, 150s ...) dabei, werden ALLE Zeiteinheiten aus 1-Sekunden-Kerzen gebaut (dann max. HALF_DAYS Tage)."""
+    G = _g()
+    tfs = []
+    for r in (resolutions or []):
+        r = str(r)
+        if r in tfs or not G._ea_res_ok(r):
+            continue
+        s_ = G._res_seconds(r)
+        if 60 <= s_ <= 3600:
+            tfs.append(r)
+    tfs.sort(key=G._res_seconds)
+    if not tfs:
+        return {"error": "Bitte mindestens eine Zeiteinheit auswählen."}
+    p = et_params(cfg)
+    secs = {r: G._res_seconds(r) for r in tfs}
+    half = any(s_ % 60 for s_ in secs.values())
+    eff_days = days
+    note = "Alle Zeiteinheiten werden aus 1m-Kerzen gebildet und handeln im selben Fenster."
+    if half:
+        from hosskombi import _fetch_1s, _agg_vol
+        eff_days = min(days, HALF_DAYS)
+        now_ms = int(time.time() * 1000)
+        d = await _fetch_1s(symbol, now_ms - int(eff_days * 86400_000), now_ms)
+        if d is None or len(d[0]) < 5000:
+            return {"error": "Zu wenig 1-Sekunden-Kerzen erhalten (Binance)."}
+        base = d
+        note = f"Halbe Minuten dabei: alle Zeiteinheiten werden aus 1-Sekunden-Kerzen gebildet, daher höchstens {HALF_DAYS} Tage (geladen: {round(eff_days, 1)})."
+
+        def build(r):
+            a = _agg_vol(base, secs[r])
+            return tuple(x[1:-1] for x in a[:5])        # erste (evtl. unvollstaendige) und laufende Kerze weg
+        t0, t1 = base[0][0], base[0][-1]
+    else:
+        max_c = G.BACKTEST_MAX_CANDLES.get("green_block", 100_000)
+        eff_days = min(days, max(1, max_c // 1440))
+        c1, err = await G._fetch_cached_mo7_backtest_candles(symbol, "1m", eff_days, max_c, market_type=cfg.get("binance_market_type", "spot"))
+        if err:
+            return {"error": err}
+        if not c1 or len(c1[4]) < 500:
+            return {"error": "Zu wenig 1m-Kerzen erhalten."}
+        c1 = tuple(x[:-1] for x in c1[:5])
+
+        def build(r):
+            return tuple(G._agg_minutes(c1, int(round(secs[r] / 60)))[:5])
+        t0, t1 = c1[0][0], c1[0][-1]
+    warm_s = max(et_warm(p) * secs[r] for r in tfs)
+    window_start = t0 + warm_s * 1000
+    usable_days = (t1 - window_start) / 86_400_000
+    if usable_days < (0.3 if half else 1):
+        return {"error": f"Zu kurzer Zeitraum: auf der langsamsten Zeiteinheit werden ~{round(warm_s / 86400, 2)} Tage Einlaufzeit gebraucht. Mehr Tage wählen (bzw. kleinere EMAs / kürzere Zeiteinheiten)."}
+    split_ts = window_start + (t1 - window_start) * (1 - G.GB_MC_TEST_FRACTION)
+    deadline = time.time() + G.GB_TF_TIME_BUDGET
+    rows, skipped = [], []
+    for r in tfs:
+        if time.time() > deadline:
+            skipped.append(r)
+            continue
+        c = await asyncio.to_thread(build, r)
+        row = await asyncio.to_thread(_tf_one, c, r, secs[r], cfg, window_start, split_ts, exclude_top_n)
+        if row is None:
+            skipped.append(r)
+        else:
+            row["current"] = 1 if r == cfg.get("et_resolution") else 0
+            rows.append(row)
+    rows.sort(key=lambda x: x["total_pnl_usd"], reverse=True)
+    note += f" EMA {p['fast']}/{p['slow']}" + (f", TP1 ${p['tp1_usd']:g} ({p['tp1_pct']:g} %)." if p["tp1_usd"] > 0 else ", kein TP1.")
+    if eff_days < days:
+        note += f" Hinweis: statt {days} nur {round(eff_days, 1)} Tage geladen."
+    if skipped:
+        note += f" Nicht getestet (Zeitlimit oder zu wenig Kerzen): {', '.join(skipped)}."
+    return {"mode": "tf", "symbol": symbol, "exit_mode": "flip", "requested_days": days, "days_loaded": round((t1 - t0) / 86_400_000, 1),
+            "window_days": round(usable_days, 1), "tested": len(rows), "requested": len(tfs), "test_fraction_pct": int(G.GB_MC_TEST_FRACTION * 100),
+            "note": note, "results": rows, "robust_count": sum(r["robust"] for r in rows)}

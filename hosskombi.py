@@ -323,7 +323,7 @@ async def hk_fetch_vol(symbol, resolution, count_back, res_seconds, market_type=
     Direkt von Binance (beliebig viele Kerzen); Zeitrahmen ausserhalb der Binance-Intervalle (z.B. 8m, 110m) werden aus 1m-Kerzen gebaut.
     Faellt das aus, wird die Bot-Funktion strategies.fetch_candles_binance_vol (max. 1000 Kerzen) benutzt."""
     now_ms = int(time.time() * 1000)
-    if res_seconds < 60:                    # Sekunden-Zeitrahmen (5s, 15s, 30s ...): aus 1s-Kerzen von Binance-Spot gebaut
+    if res_seconds < 60 or res_seconds % 60 != 0:   # Sekunden-Zeitrahmen (5s ... 45s) und halbe Minuten (90s, 150s, 210s ...): aus 1s-Kerzen von Binance-Spot gebaut
         start = (now_ms - (count_back + 2) * res_seconds * 1000) // (res_seconds * 1000) * (res_seconds * 1000)
         d = await _fetch_1s(symbol, start, now_ms)
         if d is None:

@@ -3100,7 +3100,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <input type="number" step="1" min="1" id="rz_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;"></div>
   <div data-mode="phenomenon" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🌀 <b>PHENOMENON V1</b>: RSI-Divergenz. <b>BUY</b>: bullische Divergenz (RSI-Tief unter dem unteren Level, danach höheres RSI-Tief bei tieferem Kurs-Tief) und der RSI kreuzt nach oben durch das obere Level. <b>SELL</b>: umgekehrt. Signal nur bei Kerzenschluss, Einstieg zum Schlusskurs. Wahlweise Gegensignal wechselt (BUY↔SELL) oder nur Signal-Einstiege mit SL/TP.</div>
   <div data-mode="ema_target" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🎯 <b>EMA Target</b>: Kreuzt die <b>schnelle EMA über die langsame</b>, ist das <b>BUY</b> (Long), kreuzt sie <b>darunter</b>, ist das <b>SELL</b> (Short). Signal bei Kerzenschluss, Einstieg zum Schlusskurs, die Gegenkreuzung schließt und dreht. Zusätzlich <b>TP1</b>: erreicht die Position den eingestellten Gewinn in $, wird der eingestellte Teil verkauft und der <b>Stop-Loss geht auf den Einstieg</b>. Ohne TP1 (Wert 0) läuft die Position von Kreuzung zu Kreuzung. Sonst gibt es keinen SL.</div>
-  <div data-mode="ema_target"><label>Zeitrahmen der Signale</label><select class="cfg" id="et_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="100m">100 Minuten</option><option value="110m">110 Minuten</option><option value="120m">120 Minuten</option><option value="130m">130 Minuten</option><option value="140m">140 Minuten</option><option value="150m">150 Minuten</option><option value="160m">160 Minuten</option><option value="170m">170 Minuten</option><option value="180m">180 Minuten</option><option value="190m">190 Minuten</option><option value="200m">200 Minuten</option><option value="210m">210 Minuten</option><option value="220m">220 Minuten</option><option value="230m">230 Minuten</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
+  <div data-mode="ema_target"><label>Zeitrahmen der Signale</label><select class="cfg" id="et_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="90s">1,5 Minuten (90 s)</option><option value="2m">2 Minuten</option><option value="150s">2,5 Minuten (150 s)</option><option value="3m">3 Minuten</option><option value="210s">3,5 Minuten (210 s)</option><option value="4m">4 Minuten</option><option value="270s">4,5 Minuten (270 s)</option><option value="5m">5 Minuten</option><option value="330s">5,5 Minuten (330 s)</option><option value="6m">6 Minuten</option><option value="390s">6,5 Minuten (390 s)</option><option value="7m">7 Minuten</option><option value="450s">7,5 Minuten (450 s)</option><option value="8m">8 Minuten</option><option value="510s">8,5 Minuten (510 s)</option><option value="9m">9 Minuten</option><option value="570s">9,5 Minuten (570 s)</option><option value="10m">10 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="100m">100 Minuten</option><option value="110m">110 Minuten</option><option value="120m">120 Minuten</option><option value="130m">130 Minuten</option><option value="140m">140 Minuten</option><option value="150m">150 Minuten</option><option value="160m">160 Minuten</option><option value="170m">170 Minuten</option><option value="180m">180 Minuten</option><option value="190m">190 Minuten</option><option value="200m">200 Minuten</option><option value="210m">210 Minuten</option><option value="220m">220 Minuten</option><option value="230m">230 Minuten</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
     <input type="number" step="1" min="1" id="et_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;"></div>
   <div data-mode="ema_target"><label>Schnelle EMA (Länge)</label><input type="number" step="1" min="1" max="500" id="et_fast"></div>
   <div data-mode="ema_target"><label>Langsame EMA (Länge)</label><input type="number" step="1" min="1" max="500" id="et_slow"></div>
@@ -5183,6 +5183,75 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </div>
   <div id="phtf-status" style="color:var(--text-dim); font-size:13px;"></div>
   <table id="phtf-table" style="display:none; margin-top:8px;">
+    <thead><tr><th class="sortable" data-key="minutes">Zeiteinheit ⇅</th><th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Test-Trades ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th><th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th><th class="sortable" data-key="robust">Robust ⇅</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+</div>
+
+<div data-mode-section="ema_target" style="display:none;">
+<h2 class="section-title">🎲 EMA Target Monte-Carlo (EMAs frei variieren)</h2>
+<div class="panel-card">
+  <div style="font-size:13px; color:var(--text-dim); margin-bottom:12px;">
+    Hake an, <b>welche Werte</b> zufällig variiert werden sollen, und gib je einen Bereich an. Alles, was nicht angehakt ist, bleibt wie in den Einstellungen oben (Zeitrahmen, Richtung, Margin, Hebel). Die aktuellen Einstellungen laufen immer als <b>Referenz</b> mit.
+    Die schnelle EMA bleibt dabei immer kürzer als die langsame (Kombinationen mit gedrehter Reihenfolge werden übersprungen). <b>Gegen Überanpassung:</b> die ersten 70 % sind „Training“, die letzten 30 % „Test“; „robust“ heißt: in Training UND Test im Plus, mit mindestens 3 Test-Trades.
+    Achte auf eine <b>breite Hochebene</b> guter Werte, nicht auf einzelne Spitzen. Passt der ganze Raum in die Durchläufe, wird <b>jede</b> Kombination getestet. Zeitlimit etwa 70 Sekunden. Bei halben Minuten (z. B. 90 s) werden höchstens 3 Tage getestet (1-Sekunden-Daten).
+  </div>
+  <table style="margin-bottom:12px;">
+    <thead><tr><th>Variieren</th><th>Wert</th><th>von</th><th>bis</th></tr></thead>
+    <tbody>
+    <tr><td><input type="checkbox" id="etmc-on-fast" checked></td><td>Schnelle EMA (Länge)</td>
+      <td><input type="number" step="any" id="etmc-min-fast" value="3" style="width:80px;"></td>
+      <td><input type="number" step="any" id="etmc-max-fast" value="15" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="etmc-on-slow" checked></td><td>Langsame EMA (Länge)</td>
+      <td><input type="number" step="any" id="etmc-min-slow" value="16" style="width:80px;"></td>
+      <td><input type="number" step="any" id="etmc-max-slow" value="60" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="etmc-on-tp1_usd"></td><td>TP1 $ (0 = aus)</td>
+      <td><input type="number" step="any" id="etmc-min-tp1_usd" value="0" style="width:80px;"></td>
+      <td><input type="number" step="any" id="etmc-max-tp1_usd" value="10" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="etmc-on-tp1_pct"></td><td>TP1 Teilverkauf %</td>
+      <td><input type="number" step="any" id="etmc-min-tp1_pct" value="25" style="width:80px;"></td>
+      <td><input type="number" step="any" id="etmc-max-tp1_pct" value="100" style="width:80px;"></td></tr>
+    </tbody>
+  </table>
+  <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:12px;">
+    <div><label>Zeitraum (Tage)</label><input type="number" step="1" id="etmc-days" value="30" style="width:90px;"></div>
+    <div><label>Durchläufe (max. 1000)</label><input type="number" step="50" min="1" max="1000" id="etmc-runs" value="400" style="width:90px;"></div>
+    <div><label>Zufalls-Seed (leer = zufällig)</label><input type="number" step="1" id="etmc-seed" style="width:110px;"></div>
+    <div><label>bis Seed (leer = nur einer, max. 20 Seeds)</label><input type="number" step="1" id="etmc-seed-to" style="width:110px;"></div>
+    <div><label>Robustheits-Check: beste N ausschließen</label><input type="number" step="1" min="0" id="etmc-exclude-top-n" value="1" style="width:90px;"></div>
+    <div><label>Max. Drawdown $ (0 = egal)</label><input type="number" step="1" min="0" id="etmc-max-dd" value="0" style="width:90px;"></div>
+    <button id="btn-et-mc" style="padding:12px 24px;">🎲 Monte-Carlo starten</button>
+  </div>
+  <div id="etmc-status" style="color:var(--text-dim); font-size:13px;"></div>
+  <div id="etmc-baseline" style="color:var(--text-dim); font-size:13px; margin-top:6px;"></div>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="etmc-lowdd-title">🧯 Geringes Risiko (nur Gewinn-Kombinationen, sortiert nach PnL / Max-Drawdown)</h3>
+  <table id="etmc-lowdd-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="etmc-robust-title">🛡️ Robuste Kombinationen (Training UND Test im Plus, sortiert nach Test-PnL)</h3>
+  <table id="etmc-robust-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="etmc-top-title">📈 Die 30 besten Kombinationen (nach Gesamt-PnL)</h3>
+  <table id="etmc-top-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="etmc-worst-title">📉 Die 20 schlechtesten Werte (nach PnL, unabhängig von der Trade-Anzahl)</h3>
+  <table id="etmc-worst-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+</div>
+</div>
+
+<div data-mode-section="ema_target" style="display:none;">
+<h2 class="section-title">🕒 EMA Target Zeiteinheiten-Test (1m bis 10m, auch halbe Minuten)</h2>
+<div class="panel-card">
+  <div style="font-size:13px; color:var(--text-dim); margin-bottom:12px;">
+    Testet die <b>aktuellen Einstellungen</b> oben (EMAs, TP1, Richtung ...) auf <b>jeder angehakten Zeiteinheit</b> und sortiert nach PnL. Alle Zeiteinheiten handeln im <b>selben Zeitfenster</b>. Ganze Minuten kommen aus 1m-Kerzen; sind halbe Minuten (1,5m, 2,5m ...) angehakt, werden <b>alle</b> aus 1-Sekunden-Kerzen gebaut und es werden höchstens 3 Tage getestet.
+  </div>
+  <div style="margin-bottom:12px;"><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="1m" checked style="width:auto;"> 1m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="90s" checked style="width:auto;"> 1,5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="2m" checked style="width:auto;"> 2m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="150s" checked style="width:auto;"> 2,5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="3m" checked style="width:auto;"> 3m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="210s" checked style="width:auto;"> 3,5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="4m" checked style="width:auto;"> 4m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="270s" checked style="width:auto;"> 4,5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="5m" checked style="width:auto;"> 5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="330s" checked style="width:auto;"> 5,5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="6m" checked style="width:auto;"> 6m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="390s" checked style="width:auto;"> 6,5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="7m" checked style="width:auto;"> 7m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="450s" checked style="width:auto;"> 7,5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="8m" checked style="width:auto;"> 8m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="510s" checked style="width:auto;"> 8,5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="9m" checked style="width:auto;"> 9m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="570s" checked style="width:auto;"> 9,5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="10m" checked style="width:auto;"> 10m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="ettf-on" value="15m" checked style="width:auto;"> 15m</label>
+    <div style="margin-top:6px;"><button type="button" id="ettf-all" style="padding:4px 10px; font-size:12px;">alle</button> <button type="button" id="ettf-none" style="padding:4px 10px; font-size:12px;">keine</button></div>
+  </div>
+  <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:12px;">
+    <div><label>Zeitraum (Tage)</label><input type="number" step="1" id="ettf-days" value="30" style="width:90px;"></div>
+    <div><label>Robustheits-Check: beste N ausschließen</label><input type="number" step="1" min="0" id="ettf-exclude-top-n" value="1" style="width:90px;"></div>
+    <button id="btn-et-tf-mc" style="padding:12px 24px;">🕒 Zeiteinheiten testen</button>
+  </div>
+  <div id="ettf-status" style="color:var(--text-dim); font-size:13px;"></div>
+  <table id="ettf-table" style="display:none; margin-top:8px;">
     <thead><tr><th class="sortable" data-key="minutes">Zeiteinheit ⇅</th><th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Test-Trades ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th><th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th><th class="sortable" data-key="robust">Robust ⇅</th><th></th></tr></thead>
     <tbody></tbody>
   </table>
@@ -7646,6 +7715,136 @@ document.getElementById('btn-ph-tf-mc').addEventListener('click', async () => {
   if (sweepSymbol === currentSymbol) btn.disabled = false;
 });
 
+const ET_MC_PARAMS = [["fast", "et_fast", "Schnelle EMA"], ["slow", "et_slow", "Langsame EMA"], ["tp1_usd", "et_tp1_usd", "TP1 $"], ["tp1_pct", "et_tp1_pct", "TP1 Teilverkauf %"]];
+window.etMcData = {lowdd: [], robust: [], top: [], worst: []};
+window.etMcVaried = [];
+const etMcHead = (withRatio) => ET_MC_PARAMS.filter(p => window.etMcVaried.includes(p[1])).map(p => `<th class="sortable" data-key="${p[1]}">${p[2]} ⇅</th>`).join('')
+  + '<th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Trades Test ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th>'
+  + (withRatio ? '<th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th>' : '') + '<th></th>';
+const etMcRowHtml = (r) => {
+  const vk = ET_MC_PARAMS.filter(p => window.etMcVaried.includes(p[1])).map(p => p[1]);
+  const apply = {}; vk.forEach(k => { apply[k] = r[k]; });
+  return `<tr>${vk.map(k => `<td>${r[k]}</td>`).join('')}
+    <td>${r.trades}</td><td>${r.win_rate_pct}%</td>
+    <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
+    <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>
+    <td class="${r.pnl_train >= 0 ? 'green' : 'red'}">${r.pnl_train}</td>
+    <td class="${r.pnl_test >= 0 ? 'green' : 'red'}">${r.pnl_test}</td>
+    <td>${r.trades_test}</td><td>${r.max_drawdown_usd}</td>
+    ${r.pnl_dd_ratio !== undefined ? `<td>${r.pnl_dd_ratio}</td>` : ''}
+    ${applyBtn(apply)}
+  </tr>`;
+};
+const etMcKinds = ['lowdd', 'robust', 'top', 'worst'];
+document.getElementById('btn-et-mc').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-et-mc');
+  const statusEl = document.getElementById('etmc-status');
+  const baseEl = document.getElementById('etmc-baseline');
+  const sweepSymbol = currentSymbol;
+  const vary = {};
+  ET_MC_PARAMS.forEach(p => {
+    if (document.getElementById(`etmc-on-${p[0]}`).checked) {
+      vary[p[0]] = [parseFloat(document.getElementById(`etmc-min-${p[0]}`).value), parseFloat(document.getElementById(`etmc-max-${p[0]}`).value)];
+    }
+  });
+  if (!Object.keys(vary).length) { statusEl.innerText = '❌ Bitte mindestens einen Wert zum Variieren anhaken.'; return; }
+  const payload = {
+    strategy: 'et', vary, days: parseInt(document.getElementById('etmc-days').value) || 60,
+    runs: parseInt(document.getElementById('etmc-runs').value) || 200,
+    seed: document.getElementById('etmc-seed').value,
+    exclude_top_n: parseInt(document.getElementById('etmc-exclude-top-n').value) || 0,
+    max_dd_usd: parseFloat(document.getElementById('etmc-max-dd').value) || 0,
+    config: buildConfigPayload(),
+  };
+  btn.disabled = true;
+  etMcKinds.forEach(k => { document.getElementById(`etmc-${k}-table`).style.display = 'none'; document.getElementById(`etmc-${k}-title`).style.display = 'none'; });
+  baseEl.innerText = '';
+  statusEl.innerText = `⏳ Lade Kerzen und teste die Zufalls-Kombinationen...`;
+  try {
+    const s1 = parseInt(payload.seed), s2 = parseInt(document.getElementById('etmc-seed-to').value);
+    const seeds = (!isNaN(s1) && !isNaN(s2) && s2 > s1) ? Array.from({length: Math.min(s2 - s1 + 1, 20)}, (_, i) => s1 + i) : [payload.seed];
+    let data = null;
+    for (let si = 0; si < seeds.length; si++) {
+      if (seeds.length > 1) statusEl.innerText = `⏳ Seed ${seeds[si]} (${si + 1} von ${seeds.length})...`;
+      const res = await fetch(`/api/gb_mc?symbol=${sweepSymbol}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...payload, seed: seeds[si]})});
+      const d = await res.json();
+      if (sweepSymbol !== currentSymbol) return;
+      if (d.error) { data = d; break; }
+      data = si === 0 ? d : wdMergeMc(data, d);
+    }
+    if (seeds.length > 1 && data && !data.error) data.note = `Seeds ${seeds[0]} bis ${seeds[seeds.length - 1]} zusammengeführt (Listen = die besten über alle Seeds, doppelte Kombinationen entfernt). ` + (data.note || '');
+    if (data.error) {
+      statusEl.innerText = `❌ ${data.error}`;
+    } else {
+      statusEl.innerText = `${data.combos_tested} von ${data.combos_requested} Kombinationen getestet auf ${data.candles_processed} Kerzen (${data.actual_days_covered} Tage geladen, getestet wird das Fenster der letzten ${data.usable_days} Tage - der Rest ist Einlaufzeit; ${data.resolution}, Ausstieg ${data.exit_mode}) - ${data.profitable_pct}% der Kombinationen (mit mind. ${data.min_reliable_trades} Trades) im Plus, Median ${data.median_pnl_usd} $. Test = letzte ${data.test_fraction_pct}% des Zeitraums. ${data.note ? data.note + ' ' : ''}Robust (Training UND Test im Plus): ${data.robust_count}. Gewinn-Kombinationen${data.max_dd_limit > 0 ? ' mit Max-DD ≤ ' + data.max_dd_limit + ' $' : ''}: ${data.lowdd_count}.`;
+      const b = data.baseline;
+      baseEl.innerText = `Referenz (aktuelle Einstellungen): ${b.trades} Trades, PnL ${b.total_pnl_usd} $ (Training ${b.pnl_train} / Test ${b.pnl_test}), Max DD ${b.max_drawdown_usd} $`;
+      window.etMcVaried = data.varied || [];
+      window.etMcData = {lowdd: data.lowdd_results || [], robust: data.robust_results || [], top: data.results || [], worst: data.worst_results || []};
+      etMcKinds.forEach(k => {
+        document.querySelector(`#etmc-${k}-table thead`).innerHTML = `<tr>${etMcHead(k === 'lowdd')}</tr>`;
+        makeSortableTable(`etmc-${k}-table`, () => window.etMcData[k], etMcRowHtml)();
+        if (window.etMcData[k].length) {
+          document.getElementById(`etmc-${k}-table`).style.display = '';
+          document.getElementById(`etmc-${k}-title`).style.display = '';
+        }
+      });
+    }
+  } catch (e) {
+    if (sweepSymbol !== currentSymbol) return;
+    statusEl.innerText = `❌ Fehler: ${e}`;
+  }
+  if (sweepSymbol === currentSymbol) btn.disabled = false;
+});
+
+const etTfRowHtml = (r) => `<tr${r.current ? ' style="outline:1px solid #1fcf6e;"' : ''}>
+    <td>${r.resolution}${r.current ? ' (aktuell)' : ''}</td><td>${r.trades}</td><td>${r.win_rate_pct}%</td>
+    <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
+    <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>
+    <td class="${r.pnl_train >= 0 ? 'green' : 'red'}">${r.pnl_train}</td>
+    <td class="${r.pnl_test >= 0 ? 'green' : 'red'}">${r.pnl_test}</td>
+    <td>${r.trades_test}</td><td>${r.max_drawdown_usd}</td><td>${r.pnl_dd_ratio === null || r.pnl_dd_ratio === undefined ? '-' : r.pnl_dd_ratio}</td>
+    <td>${r.robust ? '✅' : '–'}</td>
+    ${applyBtn({et_resolution: r.resolution})}
+  </tr>`;
+window.etTfData = [];
+const etTfRender = makeSortableTable('ettf-table', () => window.etTfData, etTfRowHtml);
+document.getElementById('ettf-all').addEventListener('click', () => document.querySelectorAll('.ettf-on').forEach(e => { e.checked = true; }));
+document.getElementById('ettf-none').addEventListener('click', () => document.querySelectorAll('.ettf-on').forEach(e => { e.checked = false; }));
+document.getElementById('btn-et-tf-mc').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-et-tf-mc');
+  const statusEl = document.getElementById('ettf-status');
+  const tableEl = document.getElementById('ettf-table');
+  const sweepSymbol = currentSymbol;
+  const resolutions = Array.from(document.querySelectorAll('.ettf-on')).filter(e => e.checked).map(e => e.value);
+  if (!resolutions.length) { statusEl.innerText = '❌ Bitte mindestens eine Zeiteinheit anhaken.'; return; }
+  const payload = {
+    strategy: 'et', mode: 'tf', resolutions, days: parseInt(document.getElementById('ettf-days').value) || 30,
+    exclude_top_n: parseInt(document.getElementById('ettf-exclude-top-n').value) || 0,
+    config: buildConfigPayload(),
+  };
+  btn.disabled = true;
+  tableEl.style.display = 'none';
+  statusEl.innerText = `⏳ Lade 1m-Kerzen und teste ${resolutions.length} Zeiteinheiten...`;
+  try {
+    const res = await fetch(`/api/gb_mc?symbol=${sweepSymbol}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    const d = await res.json();
+    if (sweepSymbol !== currentSymbol) return;
+    if (d.error) {
+      statusEl.innerText = `❌ ${d.error}`;
+    } else {
+      statusEl.innerText = `${d.tested} von ${d.requested} Zeiteinheiten getestet (${d.days_loaded} Tage geladen, getestet wird das Fenster der letzten ${d.window_days} Tage - der Rest ist Einlaufzeit; Test = letzte ${d.test_fraction_pct}%, ${d.robust_count} robust). ${d.note || ''}`;
+      window.etTfData = d.results || [];
+      etTfRender();
+      if (window.etTfData.length) tableEl.style.display = '';
+    }
+  } catch (e) {
+    if (sweepSymbol !== currentSymbol) return;
+    statusEl.innerText = `❌ Fehler: ${e}`;
+  }
+  if (sweepSymbol === currentSymbol) btn.disabled = false;
+});
+
 const PV_MC_PARAMS = [["left", "pv_left", "Pivot links"], ["right", "pv_right", "Pivot rechts"], ["buffer", "pv_buffer_pct", "Puffer %"], ["be_usd", "pv_be_trigger_usd", "Break-Even ab $"], ["sl_usd", "pv_sl_usd", "Stop-Loss $"], ["tp_usd", "pv_tp_usd", "Take-Profit $"], ["tp1_usd", "pv_tp1_usd", "TP1 $"], ["tp2_usd", "pv_tp2_usd", "TP2 $"], ["tp3_usd", "pv_tp3_usd", "TP3 $"], ["tp1_pct", "pv_tp1_pct", "TP1 %"], ["tp2_pct", "pv_tp2_pct", "TP2 %"]];
 window.pvMcData = {lowdd: [], robust: [], top: [], worst: []};
 window.pvMcVaried = [];
@@ -10068,9 +10267,15 @@ async def handle_wa_live_chart(request):
     SUBMIN = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "45s": 45}
     if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN:
         tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("rz_resolution", "5m") if is_rz else cfg.get("ph_resolution", "5m") if is_ph else cfg.get("et_resolution", "5m") if is_et else cfg.get("bk_resolution", "5m") if is_bk else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
-        if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
+        if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)) and not (is_et and re.match(r"^\d{2,4}s$", str(tf)) and int(str(tf)[:-1]) >= 60 and int(str(tf)[:-1]) % 30 == 0):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
             tf = "5m"
-    if tf in SUBMIN and (is_hk or is_rz or is_bk or is_ph or is_et):
+    if is_et and re.match(r"^\d{2,4}s$", str(tf)) and tf not in SUBMIN:       # halbe Minuten (90s, 150s ...) aus 1s-Kerzen von Binance
+        from hosskombi import hk_fetch_vol
+        _vd = await hk_fetch_vol(symbol, tf, 250, int(tf[:-1]), "spot")
+        data = tuple(_vd[:5]) if _vd else None
+        if not data:
+            return web.json_response({"ok": False, "reason": f"lädt noch … (1s-Kerzen von Binance für {tf} fehlen)"})
+    elif tf in SUBMIN and (is_hk or is_rz or is_bk or is_ph or is_et):
         from hosskombi import hk_fetch_vol
         _vd = await hk_fetch_vol(symbol, tf, 1000, SUBMIN[tf], "spot")
         data = tuple(_vd[:5]) if _vd else None
@@ -10841,6 +11046,19 @@ async def handle_gb_montecarlo(request):
             return web.json_response({"error": "PHENOMENON-Test abgebrochen (Zeitlimit) - weniger Durchläufe, kürzeren Zeitraum oder weniger Zeiteinheiten wählen."}, status=504)
         except Exception as e:
             debug_log(f"⚠️ [{symbol}] PHENOMENON-Monte-Carlo fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
+            return web.json_response({"error": f"Monte-Carlo fehlgeschlagen: {e}"}, status=500)
+        return web.json_response(result)
+    if body.get("strategy") == "et":   # EMA Target: Monte-Carlo der EMAs/TP1 bzw. der Zeiteinheiten (auch halbe Minuten)
+        from ema_target import run_et_montecarlo, run_et_tf_montecarlo
+        try:
+            if body.get("mode") == "tf":
+                result = await asyncio.wait_for(run_et_tf_montecarlo(symbol, cfg, days, [str(x) for x in (body.get("resolutions") or [])], exclude_top_n), timeout=BACKTEST_TIMEOUT_SECONDS)
+            else:
+                result = await asyncio.wait_for(run_et_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n, seed, max_dd_usd), timeout=BACKTEST_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            return web.json_response({"error": "EMA-Target-Test abgebrochen (Zeitlimit) - weniger Durchläufe, kürzeren Zeitraum oder weniger Zeiteinheiten wählen."}, status=504)
+        except Exception as e:
+            debug_log(f"⚠️ [{symbol}] EMA-Target-Monte-Carlo fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
             return web.json_response({"error": f"Monte-Carlo fehlgeschlagen: {e}"}, status=500)
         return web.json_response(result)
     if body.get("strategy") == "ea":   # EMA Winkel: Monte-Carlo der Werte bzw. der Zeiteinheiten
