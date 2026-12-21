@@ -43,6 +43,8 @@ def et_params(cfg):
         "tp1_usd": max(0.0, _f(cfg, "et_tp1_usd", 0)),
         "tp1_pct": max(1.0, min(100.0, _f(cfg, "et_tp1_pct", 50))),
         "be_plus": max(0.0, _f(cfg, "et_be_plus_usd", 0.0)),
+        "xfast": int(max(1, min(500, _f(cfg, "et_exit_fast", 7)))), "xslow": int(max(1, min(500, _f(cfg, "et_exit_slow", 13)))),
+        "exit": str(cfg.get("et_exit", "off")).lower() in ("1", "true", "yes", "on") and int(_f(cfg, "et_exit_fast", 7)) != int(_f(cfg, "et_exit_slow", 13)),
         "buf": max(0.0, _f(cfg, "et_cross_buf", 0.0)),            # Puffer fuer 'in der Kerze' in % vom Preis
         "pre": str(cfg.get("et_pre", "off")).lower() in ("1", "true", "yes", "on"),
         "pre_gap": max(0.0, _f(cfg, "et_pre_gap", 0.05)),        # max. Abstand der EMAs in % vom Preis
@@ -52,7 +54,7 @@ def et_params(cfg):
 
 
 def et_warm(p):
-    return max(p["fast"], p["slow"]) * 3 + 10
+    return max(p["fast"], p["slow"], p["xfast"] if p["exit"] else 0, p["xslow"] if p["exit"] else 0) * 3 + 10
 
 
 # ----------------------------------------------------------------------------
@@ -176,6 +178,18 @@ def et_signals(o, h, l, c, p):
     if p.get("pre"):
         b_, s_, _pb, _ps = et_apply_pre(ef, es, c, b_, s_, p)
     return ef, es, b_, s_, e_
+
+
+def et_exit_signals(o, h, l, c, p):
+    """Ausstieg ueber ein zweites EMA-Paar (z. B. 7/13): Long endet, wenn die schnelle Ausstiegs-EMA nach unten kreuzt (xl), Short, wenn sie nach oben kreuzt (xs).
+    Gleicher Signal-Zeitpunkt wie der Einstieg (Kerzenschluss / in der Kerze, mit Puffer). -> (xl, xs, xl_px, xs_px, ema_fast, ema_slow) oder None, wenn aus."""
+    if not p.get("exit"):
+        return None
+    if p.get("signal") == "intrabar":
+        ef, es, b_, s_, e_ = et_intrabar(o, h, l, c, p["xfast"], p["xslow"], p.get("buf", 0.0))
+        return s_, b_, [e_[i] if s_[i] else None for i in range(len(c))], [e_[i] if b_[i] else None for i in range(len(c))], ef, es
+    ef, es, b_, s_ = et_series(c, p["xfast"], p["xslow"])
+    return s_, b_, None, None, ef, es
 
 
 def et_pre_flags(c, p):
@@ -320,6 +334,7 @@ async def et_step(symbol):
             G.debug_log(f"⏸️ [{symbol}] EMA Target pausiert (Bot nicht gestartet) - Stop und dann Start drücken")
         st["et_last_ts"] = None
         st["et_ldir"] = None
+        st["et_xdir"] = None
         st["et_pre_dir"] = None
         _ET_CACHE.pop(symbol, None)
         return
@@ -345,7 +360,9 @@ async def et_step(symbol):
                     pb = ps = None
                     if p["pre"]:
                         _x, _y, pb, ps = await asyncio.to_thread(et_pre_flags, c, p)
-                    cache = {"key": key, "ts": ts, "c": c, "buy": buy, "sell": sell, "ef": ef[-1], "es": es[-1], "pb": pb, "ps": ps}
+                    xs_ = await asyncio.to_thread(et_exit_signals, got[1], got[2], got[3], c, dict(p, signal="close")) if p["exit"] else None
+                    cache = {"key": key, "ts": ts, "c": c, "buy": buy, "sell": sell, "ef": ef[-1], "es": es[-1], "pb": pb, "ps": ps,
+                             "xl": xs_[0] if xs_ else None, "xs": xs_[1] if xs_ else None, "xef": xs_[4][-1] if xs_ else None, "xes": xs_[5][-1] if xs_ else None}
                     _ET_CACHE[symbol] = cache
     if cache is None:
         return
@@ -363,12 +380,27 @@ async def et_step(symbol):
         if prev is None:
             cur = "long" if ef_l > es_l else "short" if es_l > ef_l else None
         if prev is None:
+            if p["exit"] and cache.get("xef") is not None and cache.get("xes") is not None:
+                _xa, _xb = 2.0 / (p["xfast"] + 1), 2.0 / (p["xslow"] + 1)
+                _xd = (_xa * price + (1 - _xa) * cache["xef"]) - (_xb * price + (1 - _xb) * cache["xes"])
+                st["et_xdir"] = "long" if _xd > 0 else "short" if _xd < 0 else None
             st["et_ldir"] = cur
             st["et_hb"] = now
             st["et_pre_ts"] = ts[-1]
             st["et_pre_dir"] = None
             G.debug_log(f"🟢 [{symbol}] EMA Target gestartet ({resolution}, EMA {p['fast']}/{p['slow']}, Kreuzung IN der Kerze): EMA {p['fast']} liegt {'über' if cur == 'long' else 'unter'} EMA {p['slow']}, wartet auf die nächste Kreuzung")
             return
+        if p["exit"] and cache.get("xef") is not None and cache.get("xes") is not None:     # Ausstieg ueber das zweite EMA-Paar (live, mit dem gleichen Puffer)
+            xaf, xas = 2.0 / (p["xfast"] + 1), 2.0 / (p["xslow"] + 1)
+            xd = (xaf * price + (1 - xaf) * cache["xef"]) - (xas * price + (1 - xas) * cache["xes"])
+            xprev = st.get("et_xdir")
+            xcur = "long" if xd > _B else "short" if -xd > _B else xprev
+            if xprev is None:
+                st["et_xdir"] = "long" if xd > 0 else "short" if xd < 0 else None
+            elif xcur != xprev:
+                st["et_xdir"] = xcur
+                G.debug_log(f"🧩 [{symbol}] EMA Target Ausstiegs-EMAs ({p['xfast']}/{p['xslow']}, in der Kerze): kreuzen nach {'oben' if xcur == 'long' else 'unten'} @ {price}")
+                await G._ea_signal(symbol, None, xcur == "short", xcur == "long", price, None, "EMA-Ausstieg in der Kerze")
         if p["pre"] and cache.get("pb") is not None and ts[-1] > st.get("et_pre_ts", ts[-1]):      # neue Kerze zu: Einstieg VOR der Kreuzung pruefen
             st["et_pre_ts"] = ts[-1]
             pdir = "long" if cache["pb"][-1] else "short" if cache["ps"][-1] else None
@@ -404,6 +436,10 @@ async def et_step(symbol):
     for i in new_idx:
         tri = "long" if cache["buy"][i] else "short" if cache["sell"][i] else None
         if tri is None:
+            if p["exit"] and cache.get("xl") is not None and (cache["xl"][i] or cache["xs"][i]):      # Ausstieg ueber das zweite EMA-Paar
+                px = price if (i == len(ts) - 1 and price is not None) else c[i]
+                G.debug_log(f"🧩 [{symbol}] EMA Target Ausstiegs-EMAs ({p['xfast']}/{p['xslow']}) kreuzen nach {'unten' if cache['xl'][i] else 'oben'} @ {px}")
+                await G._ea_signal(symbol, None, bool(cache["xl"][i]), bool(cache["xs"][i]), px, None, "EMA-Ausstieg (Kerzenschluss)")
             continue
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
         is_pre = bool(cache.get("pb") and (cache["pb"][i] or cache["ps"][i]))
@@ -445,7 +481,8 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
     def lv_fn(direction, price, i):
         return et_ladder(direction, price, (margin * leverage) / price, cfg)
 
-    sig = (buy, sell, epx, [False] * n, [False] * n, None, None)
+    xs_ = await asyncio.to_thread(et_exit_signals, o, h, l, c, p)
+    sig = (buy, sell, epx, xs_[0], xs_[1], xs_[2], xs_[3]) if xs_ else (buy, sell, epx, [False] * n, [False] * n, None, None)
     trades, counts = await asyncio.to_thread(G._ea_simulate, (ts, o, h, l, c), cfg, ep, sig, warm, lv_fn)
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
     short_txt = sec_txt + (f"ACHTUNG: nur {n} von {want} gewünschten Kerzen erhalten. " if n < want * 0.95 else "")
@@ -458,7 +495,9 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
         "note": f"{short_txt}EMA TARGET: BUY wenn EMA {p['fast']} über EMA {p['slow']} kreuzt, SELL bei Kreuzung nach unten ("
                 + ("IN der Kerze" + (f" mit Puffer {p['buf']:g} % (erst wenn die EMAs um so viel über die Kreuzung hinaus sind)" if p["buf"] > 0 else "") + ": Einstieg zum Kreuzungspreis, Preisweg O→L→H→C bei grüner / O→H→L→C bei roter Kerze, mehrere Kreuzungen in einer Kerze zählen netto" if p["signal"] == "intrabar" else "Kerzenschluss, Einstieg zum Schlusskurs")
                 + (f"), ZUSÄTZLICH Einstieg VOR der Kreuzung (EMA-Abstand ≤ {p['pre_gap']:g} % und schrumpft um ≥ {p['pre_speed']:g} % je Kerze, zum Schlusskurs, je Annäherung einmal), " if p["pre"] else "), ")
-                + f"Gegenkreuzung schließt und dreht, Richtung {ep['direction']}. {tp_txt}. Sonst kein SL. {counts['long']} Long-/{counts['short']} Short-Einstiege. "
+                + f"Gegenkreuzung schließt und dreht, Richtung {ep['direction']}. "
+                + (f"ZUSÄTZLICHER AUSSTIEG über EMA {p['xfast']}/{p['xslow']}: Long endet bei Kreuzung nach unten, Short bei Kreuzung nach oben (danach flach bis zum nächsten Einstiegssignal). " if p["exit"] else "")
+                + f"{tp_txt}. Sonst kein SL. {counts['long']} Long-/{counts['short']} Short-Einstiege. "
                 + f"TP/SL intrabar über Hoch/Tief (bei beidem in einer Kerze zählt der SL zuerst). Die ersten {warm} Kerzen sind Einlaufzeit der EMAs und werden nicht gehandelt.",
         "signals_buy": counts["long"], "signals_sell": counts["short"],
         "stats": stats,
@@ -483,6 +522,7 @@ async def et_chart_payload(symbol, cfg, tf):
     pre_b = pre_s = None
     if p["pre"]:
         _x, _y, pre_b, pre_s = await asyncio.to_thread(et_pre_flags, c, p)
+    xs_ = await asyncio.to_thread(et_exit_signals, o, h, l, c, p)
     direction = str(cfg.get("et_direction", "both"))
     margin, lev = float(cfg.get("margin", 100)), float(cfg.get("leverage", 10))
     sig_idx = [i for i in range(m) if buy[i] or sell[i]]
@@ -501,6 +541,11 @@ async def et_chart_payload(symbol, cfg, tf):
         nxt = sig_idx[k_ + 1] if k_ + 1 < len(sig_idx) else m - 1
         end, hit_j = nxt, None
         for j in range(i + 1, nxt + 1):
+            if xs_ and j < nxt and (xs_[0][j] if d1 == 1 else xs_[1][j]):          # Ausstieg ueber das zweite EMA-Paar
+                end = j
+                xpx = (xs_[2][j] if d1 == 1 else xs_[3][j]) if xs_[2] is not None else None
+                markers.append({"time": ts[j] // 1000, "kind": "exit", "price": xpx if xpx is not None else c[j], "text": "✕ EXIT"})
+                break
             if hit_j is None and tp1 is not None and ((h[j] >= tp1) if d1 == 1 else (l[j] <= tp1)):
                 hit_j = j
                 if lad[0][1] >= 99.5:      # ganze Position verkauft
@@ -517,7 +562,10 @@ async def et_chart_payload(symbol, cfg, tf):
     lb = [t_ for t_ in trades_vis if t_["t1"] >= t_first][-40:]
     lines = [{"key": "et_fast", "label": f"EMA {p['fast']}", "data": [{"time": ts[i] // 1000, "value": round(ef[i], 8)} for i in range(m) if ef[i] is not None]},
              {"key": "et_slow", "label": f"EMA {p['slow']}", "data": [{"time": ts[i] // 1000, "value": round(es[i], 8)} for i in range(m) if es[i] is not None]}]
-    return {"lb_trades": lb, "candles": candles, "wt1": [], "wt2": [], "markers": markers[-300:], "levels": [], "boxes": [], "gb_lines": lines,
+    if xs_:
+        lines += [{"key": "et_xfast", "label": f"Ausstieg EMA {p['xfast']}", "data": [{"time": ts[i] // 1000, "value": round(xs_[4][i], 8)} for i in range(m) if xs_[4][i] is not None]},
+                  {"key": "et_xslow", "label": f"Ausstieg EMA {p['xslow']}", "data": [{"time": ts[i] // 1000, "value": round(xs_[5][i], 8)} for i in range(m) if xs_[5][i] is not None]}]
+    return {"lb_trades": lb, "candles": candles, "wt1": [], "wt2": [], "markers": sorted(markers, key=lambda x_: x_["time"])[-300:], "levels": [], "boxes": [], "gb_lines": lines,
             "entry_mode": "gb", "wt1v": 0, "wt2v": 0, "bars": m}
 
 
@@ -531,6 +579,7 @@ ET_MC_PARAMS = {
     "be_plus": ("et_be_plus_usd", float, 2, False),
     "cross_buf": ("et_cross_buf", float, 3, True),
     "pre_gap": ("et_pre_gap", float, 3, True), "pre_speed": ("et_pre_speed", float, 3, True),
+    "exit_fast": ("et_exit_fast", int, 0, True), "exit_slow": ("et_exit_slow", int, 0, True),
 }
 _ZERO_OK = ("tp1_usd", "be_plus")
 
@@ -560,7 +609,7 @@ def _simulate(candles, cfg, series, start_i):
     def lv_fn(direction, price, i):
         return et_ladder(direction, price, (margin * leverage) / price, cfg)
 
-    sig = (series[0], series[1], series[2], [False] * n, [False] * n, None, None)
+    sig = (series[0], series[1], series[2], series[3], series[4], series[5], series[6]) if len(series) > 3 and series[3] is not None else (series[0], series[1], series[2], [False] * n, [False] * n, None, None)
     trades, _cnt = G._ea_simulate(candles, cfg, G._ea_params(cfg), sig, start_i, lv_fn)
     return trades
 
@@ -577,10 +626,11 @@ def _mc_compute(candles, cfg, combos, start_i, top_n, deadline):
         for k, v in over.items():
             c2[ET_MC_PARAMS[k][0]] = v
         p = et_params(c2)
-        key = (p["fast"], p["slow"], p["signal"], p["buf"], p["pre"], p["pre_gap"], p["pre_speed"])
+        key = (p["fast"], p["slow"], p["signal"], p["buf"], p["pre"], p["pre_gap"], p["pre_speed"], p["exit"], p["xfast"], p["xslow"])
         if key not in cache:
             _ef, _es, b_, s_, e_ = et_signals(candles[1], candles[2], candles[3], c, p)
-            cache[key] = (b_, s_, e_)
+            xs_ = et_exit_signals(candles[1], candles[2], candles[3], c, p)
+            cache[key] = (b_, s_, e_) + ((xs_[0], xs_[1], xs_[2], xs_[3]) if xs_ else (None, None, None, None))
         trades = _simulate(candles, c2, cache[key], start_i)
         stt, tr, te = _split(trades, split_ts, top_n)
         return _row(over, stt, tr, te)
@@ -608,6 +658,10 @@ async def run_et_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
             lo, hi = sorted((typ(a), typ(b_)))
             if (k in _ZERO_OK and lo < 0) or (k not in _ZERO_OK and lo <= 0):
                 return {"error": "Alle Bereiche müssen größer als 0 sein (TP1 $ darf 0 sein = aus)."}
+            if k in ("exit_fast", "exit_slow") and not et_params(cfg)["exit"]:
+                return {"error": "Die Ausstiegs-EMAs lassen sich nur testen, wenn „Ausstieg über zweites EMA-Paar“ eingeschaltet ist."}
+            if k in ("exit_fast", "exit_slow") and hi > 500:
+                return {"error": "EMA-Längen dürfen höchstens 500 sein."}
             if k == "cross_buf" and et_params(cfg)["signal"] != "intrabar":
                 return {"error": "Der Puffer wirkt nur beim Signal-Zeitpunkt „In der Kerze“."}
             if k in ("pre_gap", "pre_speed") and not et_params(cfg)["pre"]:
@@ -625,7 +679,7 @@ async def run_et_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
     max_candles = G.BACKTEST_MAX_CANDLES.get("green_block", 100_000)
     max_fast = ranges["fast"][1] if "fast" in ranges else bp["fast"]
     max_slow = ranges["slow"][1] if "slow" in ranges else bp["slow"]
-    warm = max(max_fast, max_slow) * 3 + 10
+    warm = max(max_fast, max_slow, ranges["exit_fast"][1] if "exit_fast" in ranges else (bp["xfast"] if bp["exit"] else 0), ranges["exit_slow"][1] if "exit_slow" in ranges else (bp["xslow"] if bp["exit"] else 0)) * 3 + 10
     want = int(min(max_candles, max(1, days * 86400 // res_s) + warm))
     note = ""
     if res_s < 60:
@@ -666,7 +720,8 @@ async def run_et_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
     def ok(over):
         f = over.get("fast", bp["fast"])
         sl = over.get("slow", bp["slow"])
-        return f != sl and ((f < sl) == base_dir)       # schnelle bleibt schnell (sonst drehen sich Kauf und Verkauf um)
+        xf, xsl = over.get("exit_fast", bp["xfast"]), over.get("exit_slow", bp["xslow"])
+        return f != sl and ((f < sl) == base_dir) and (not bp["exit"] or (xf != xsl and ((xf < xsl) == (bp["xfast"] < bp["xslow"]))))       # schnelle bleibt schnell (sonst drehen sich Kauf und Verkauf um)
 
     combos = []
     if space <= runs + 1:
@@ -726,7 +781,8 @@ def _tf_one(c, res, res_s, cfg, window_start, split_ts, top_n):
     if len(c[4]) < et_warm(p) + 20 or len(c[4]) - start_i < 20:
         return None
     _ef, _es, b_, s_, e_ = et_signals(c[1], c[2], c[3], c[4], p)
-    trades = _simulate(tuple(c[:5]), cfg, (b_, s_, e_), start_i)
+    xs_ = et_exit_signals(c[1], c[2], c[3], c[4], p)
+    trades = _simulate(tuple(c[:5]), cfg, (b_, s_, e_) + ((xs_[0], xs_[1], xs_[2], xs_[3]) if xs_ else (None, None, None, None)), start_i)
     stt, tr, te = _split(trades, split_ts, top_n)
     dd = abs(stt["max_drawdown_usd"] or 0)
     return {"resolution": res, "minutes": round(res_s / 60, 2), "candles": len(c[4]) - start_i, "trades": stt["trades"], "win_rate_pct": stt["win_rate_pct"],

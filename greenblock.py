@@ -1507,6 +1507,7 @@ def _ea_params(cfg):
         "exit_deg": max(-89.0, min(89.0, _fl(cfg, "ea_exit_deg", 0.0))),
         "atr": max(1, min(200, int(_fl(cfg, "ea_atr_len", 14)))),
         "exit_mode": ex if ex in ("flip", "angle", "sltp_only") else "flip",
+        "exit_ema": cfg.get("entry_mode") == "ema_target" and str(cfg.get("et_exit", "off")).lower() in ("1", "true", "yes", "on") and _fl(cfg, "et_exit_fast", 7) != _fl(cfg, "et_exit_slow", 13),
         "direction": d if d in ("both", "long", "short") else "both",
         "invert": str(cfg.get("ea_invert", "false")).lower() in ("1", "true", "yes", "on"),
         "alternate": str(cfg.get("ea_alternate", "true")).lower() in ("1", "true", "yes", "on"),
@@ -1926,10 +1927,13 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
             if st["position"] is None:
                 _ea_clear_levels(st)
         return
-    if pos is not None and p["exit_mode"] == "angle":
+    if pos is not None and (p["exit_mode"] == "angle" or p.get("exit_ema")):
         if _ea_angle_exit(pos, xl_i, xs_i, p["invert"]):
-            debug_log(f"🚪 [{symbol}] {nm} Ausstieg: Winkel {lbl} kreuzt {p['exit_deg']:g}° -> {pos.upper()} schließen @ {price}")
-            await execute_exit(symbol, price, "EA-ANGLE")
+            if p.get("exit_ema"):
+                debug_log(f"🚪 [{symbol}] {nm} Ausstieg ({how}): Ausstiegs-EMAs kreuzen gegen die Position -> {pos.upper()} schließen @ {price}")
+            else:
+                debug_log(f"🚪 [{symbol}] {nm} Ausstieg: Winkel {lbl} kreuzt {p['exit_deg']:g}° -> {pos.upper()} schließen @ {price}")
+            await execute_exit(symbol, price, "EA-EMA-EXIT" if p.get("exit_ema") else "EA-ANGLE")
             if st["position"] is None:
                 _ea_clear_levels(st)
 
@@ -2209,11 +2213,11 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
             else:
                 last_sig = tri
         if tri is None:
-            if position is not None and p["exit_mode"] == "angle" and position["entry_i"] < i:
+            if position is not None and (p["exit_mode"] == "angle" or p.get("exit_ema")) and position["entry_i"] < i:
                 if _ea_angle_exit(position["dir"], xl[i], xs[i], p["invert"]):
                     fall = (position["dir"] == "long") != p["invert"]
                     xpx = (xl_px[i] if fall else xs_px[i]) if xl_px is not None else None
-                    _bt_close_trade(trades, position["dir"], position["entry"], xpx if xpx is not None else c[i], position["size"], i, position["entry_i"], "EA-ANGLE", ts=ts)
+                    _bt_close_trade(trades, position["dir"], position["entry"], xpx if xpx is not None else c[i], position["size"], i, position["entry_i"], "EA-EMA-EXIT" if p.get("exit_ema") else "EA-ANGLE", ts=ts)
                     position = None
             continue
         if p["invert"]:
