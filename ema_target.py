@@ -43,6 +43,7 @@ def et_params(cfg):
         "tp1_usd": max(0.0, _f(cfg, "et_tp1_usd", 0)),
         "tp1_pct": max(1.0, min(100.0, _f(cfg, "et_tp1_pct", 50))),
         "be_plus": max(0.0, _f(cfg, "et_be_plus_usd", 0.0)),
+        "sl_usd": max(0.0, _f(cfg, "et_sl_usd", 0.0)),            # fester Anfangs-SL in $ (0 = keiner)
         "xfast": int(max(1, min(500, _f(cfg, "et_exit_fast", 7)))), "xslow": int(max(1, min(500, _f(cfg, "et_exit_slow", 13)))),
         "exit": str(cfg.get("et_exit", "off")).lower() in ("1", "true", "yes", "on") and int(_f(cfg, "et_exit_fast", 7)) != int(_f(cfg, "et_exit_slow", 13)),
         "buf": max(0.0, _f(cfg, "et_cross_buf", 0.0)),            # Puffer fuer 'in der Kerze' in % vom Preis
@@ -488,6 +489,7 @@ async def run_et_backtest(symbol, cfg, days, exclude_top_n=1):
     short_txt = sec_txt + (f"ACHTUNG: nur {n} von {want} gewünschten Kerzen erhalten. " if n < want * 0.95 else "")
     tp_txt = (f"TP1 bei ${p['tp1_usd']:g} Gewinn ({p['tp1_pct']:g} % Teilverkauf), danach SL auf den Einstieg" + (f" +{min(p['be_plus'], 0.9 * p['tp1_usd']):g} $ im Plus" if p["be_plus"] > 0 else "") + " für den Rest" if p["tp1_usd"] > 0
               else "kein TP1 (Wert 0): Ausstieg nur über die Gegenkreuzung")
+    tp_txt += (f"; fester Anfangs-SL bei ${p['sl_usd']:g} Verlust (gilt bis TP1)" if p["sl_usd"] > 0 else "; kein fester Anfangs-SL")
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": resolution,
         "requested_days": days, "actual_days_covered": round((ts[-1] - ts[min(warm, n - 1)]) / 86_400_000, 1),
@@ -540,7 +542,12 @@ async def et_chart_payload(symbol, cfg, tf):
         tp1 = lad[0][0] if lad else None
         nxt = sig_idx[k_ + 1] if k_ + 1 < len(sig_idx) else m - 1
         end, hit_j = nxt, None
+        sl0 = (entry - d1 * p["sl_usd"] / ((margin * lev) / entry)) if p["sl_usd"] > 0 else None
         for j in range(i + 1, nxt + 1):
+            if sl0 is not None and hit_j is None and ((l[j] <= sl0) if d1 == 1 else (h[j] >= sl0)):      # fester SL getroffen (vor TP1, im selben Kerzenbereich gilt der SL zuerst)
+                end = j
+                markers.append({"time": ts[j] // 1000, "kind": "exit", "price": sl0, "text": "✕ SL"})
+                break
             if xs_ and j < nxt and (xs_[0][j] if d1 == 1 else xs_[1][j]):          # Ausstieg ueber das zweite EMA-Paar
                 end = j
                 xpx = (xs_[2][j] if d1 == 1 else xs_[3][j]) if xs_[2] is not None else None
@@ -555,7 +562,7 @@ async def et_chart_payload(symbol, cfg, tf):
             if hit_j is not None and ((l[j] <= entry) if d1 == 1 else (h[j] >= entry)):     # Rest auf dem Einstieg gestoppt
                 end = j
                 break
-        trades_vis.append({"t1": ts[i] // 1000, "t2": ts[end] // 1000, "entry": entry, "sl": _sl_after_tp1(d1, entry, tp1, p) if (hit_j is not None and lad[0][1] < 99.5) else None,
+        trades_vis.append({"t1": ts[i] // 1000, "t2": ts[end] // 1000, "entry": entry, "sl": _sl_after_tp1(d1, entry, tp1, p) if (hit_j is not None and lad[0][1] < 99.5) else sl0,
                            "tp": tp1, "tp2": None, "kind": dname, "result": ""})
     candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(m)]
     t_first = candles[0]["time"]
@@ -577,11 +584,12 @@ ET_MC_PARAMS = {
     "fast": ("et_fast", int, 0, True), "slow": ("et_slow", int, 0, True),
     "tp1_usd": ("et_tp1_usd", float, 2, False), "tp1_pct": ("et_tp1_pct", float, 0, False),
     "be_plus": ("et_be_plus_usd", float, 2, False),
+    "sl_usd": ("et_sl_usd", float, 2, False),
     "cross_buf": ("et_cross_buf", float, 3, True),
     "pre_gap": ("et_pre_gap", float, 3, True), "pre_speed": ("et_pre_speed", float, 3, True),
     "exit_fast": ("et_exit_fast", int, 0, True), "exit_slow": ("et_exit_slow", int, 0, True),
 }
-_ZERO_OK = ("tp1_usd", "be_plus")
+_ZERO_OK = ("tp1_usd", "be_plus", "sl_usd")
 
 
 def _split(trades, split_ts, top_n):

@@ -1457,7 +1457,7 @@ def _ea_cfg(cfg):
     if cfg.get("entry_mode") == "ema_target":        # EMA Target: EMA-Kreuzung = Signal, Gegenkreuzung dreht; nur TP1 (Teilverkauf) -> SL auf Einstieg
         c = dict(cfg)
         c.update({
-            "ea_resolution": cfg.get("et_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
+            "ea_resolution": cfg.get("et_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("et_sl_usd", 0), "ea_tp_usd": 0, "ea_tp_mode": "single",
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": _et_be_plus_engine(cfg), "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "false",
             "ea_exit_mode": "flip", "ea_direction": cfg.get("et_direction", "both"),
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
@@ -1767,6 +1767,8 @@ def _ea_set_levels(st, cfg, target, price):
             debug_log(f"🎯 EMA Target: TP1 {round(lad[0][0], 6)} ({lad[0][1]:g}% Teilverkauf), danach SL auf Einstieg - Rest läuft bis zur Gegenkreuzung")
         else:
             debug_log("🎯 EMA Target: kein TP1 (Wert 0) - Ausstieg über die Gegenkreuzung")
+        if st.get("ea_sl_price") is not None:
+            debug_log(f"🛡️ EMA Target: fester SL {round(st['ea_sl_price'], 6)} (gilt bis TP1)")
     if cfg.get("entry_mode") == "recovery_zones":
         from recoveryzones import rz_ladder, rz_zone_tp_on, rp_tp1, rz_sl_zone_on, rz_zone_sl, rp_sl_buf
         if rz_sl_zone_on(cfg):
