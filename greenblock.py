@@ -557,6 +557,11 @@ async def gb_poll_loop(symbol):
                 await et_step(symbol)
                 await asyncio.sleep(1.0)
                 continue
+            if cfg["entry_mode"] == "tmo_scalper":  # eigene Strategie "TMO Scalper" (tmo_scalper.py; Positionsverwaltung aus der EMA-Winkel-Engine)
+                from tmo_scalper import tm_step
+                await tm_step(symbol)
+                await asyncio.sleep(1.0)
+                continue
             if cfg["entry_mode"] == "phenomenon":  # eigene Strategie "PHENOMENON V1" (phenomenon.py; Positionsverwaltung aus der EMA-Winkel-Engine)
                 from phenomenon import ph_step
                 await ph_step(symbol)
@@ -1463,6 +1468,16 @@ def _ea_cfg(cfg):
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
         })
         return c
+    if cfg.get("entry_mode") == "tmo_scalper":       # TMO Scalper: jedes Signal in Richtung kauft (Aufstocken), das erste Gegensignal schliesst und dreht; ab X $ Gewinn SL auf den Einstieg
+        c = dict(cfg)
+        c.update({
+            "ea_resolution": cfg.get("tm_resolution", "1m"), "ea_alternate": "false", "ea_sl_usd": 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
+            "ea_be_trigger_usd": cfg.get("tm_be_usd", 0), "ea_be_plus_usd": 0, "ea_be_after_tp1": "false", "ea_sl_to_tp1_on_tp2": "false",
+            "ea_exit_mode": "flip", "ea_direction": cfg.get("tm_direction", "both"),
+            "ea_stack": cfg.get("tm_stack", "true"), "ea_max_entries": cfg.get("tm_max_entries", 5),
+            "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
+        })
+        return c
     if cfg.get("entry_mode") == "phenomenon":        # PHENOMENON V1: Signal bei Kerzenschluss, Wechsel (flip) oder nur Signal mit SL/TP in $ (ph_*)
         c = dict(cfg)
         tm = str(cfg.get("ph_tp_mode", "single"))
@@ -1498,8 +1513,9 @@ def _ea_params(cfg):
     hk = cfg.get("entry_mode") == "hoss_kombi"        # Hoss Kombi: TP1 = VWAP-Mittellinie, TP2 = gegenueberliegendes Band (statt $-TPs)
     return {
         "hk": hk,
+        "stack": str(cfg.get("ea_stack", "false")).lower() in ("1", "true", "yes", "on"), "max_entries": max(1, min(50, int(_fl(cfg, "ea_max_entries", 5)))),
         "keep_rest": cfg.get("entry_mode") == "ema_target",     # EMA Target: ein einzelner Teil-TP schliesst NICHT den Rest
-        "nm": "Hoss Kombi" if hk else "EMA Target" if cfg.get("entry_mode") == "ema_target" else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
+        "nm": "Hoss Kombi" if hk else "EMA Target" if cfg.get("entry_mode") == "ema_target" else "TMO Scalper" if cfg.get("entry_mode") == "tmo_scalper" else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
         "ema": max(1, min(500, int(_fl(cfg, "ea_ema_len", 9)))),
         "lookback": max(1, min(100, int(_fl(cfg, "ea_lookback", 3)))),
         "factor": max(0.1, _fl(cfg, "ea_factor", 10.0)),
@@ -1915,6 +1931,23 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
             if st["position"] is not None:
                 _ea_clear_levels(st)
                 _ea_set_levels(st, cfg, tri, price)
+                st["ea_n"] = 1
+            return
+        if tri == pos and p["stack"]:            # TMO Scalper: jedes weitere Signal in dieselbe Richtung kauft nach (bis max. Einstiege)
+            n_ = int(st.get("ea_n") or 1)
+            if n_ >= p["max_entries"]:
+                debug_log(f"⏭️ [{symbol}] {nm}: weiteres {tri.upper()}-Signal ignoriert - schon {n_} von max. {p['max_entries']} Einstiegen")
+                return
+            debug_log(f"➕ [{symbol}] {nm} Nachkauf {n_ + 1}/{p['max_entries']} ({how}): {tri.upper()} @ {price}")
+            await execute_entry(symbol, tri, price, is_add_on=True)
+            if st["position"] is not None:
+                st["ea_n"] = n_ + 1
+                if st.get("ea_be") and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
+                    nb_ = _gb_be_px(tri, st["avg_entry_price"], st["total_coin_size"], p)      # SL liegt schon auf dem Einstieg -> auf den neuen Durchschnitt nachziehen
+                    if _better(tri, st.get("ea_sl_price"), nb_):
+                        st["ea_sl_price"] = nb_
+                else:
+                    _ea_set_levels(st, cfg, tri, price)
             return
         if tri == pos or p["exit_mode"] != "flip":
             return
@@ -1923,6 +1956,7 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
             if await execute_reverse(symbol, price, "EA-FLIP", size_multiplier=1.0):
                 _ea_clear_levels(st)
                 _ea_set_levels(st, cfg, tri, price)
+                st["ea_n"] = 1
         else:
             debug_log(f"🚪 [{symbol}] {nm} Gegensignal (Richtung gesperrt): {pos.upper()} schließen @ {price}")
             await execute_exit(symbol, price, "EA-EXIT-DIR")
@@ -2145,7 +2179,7 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
             if sl_b is not None:
                 sl = sl_b
         counts[direction] += 1
-        return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp,
+        return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp, "n": 1,
                 "tps": (lv_fn(direction, price, i) if lv_fn else _gb_ladder(direction, price, size, p)), "done": 0, "prot": False,
                 "half": (half_fn(direction, price, i) if half_fn else None)}
 
@@ -2227,6 +2261,18 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
         if position is None:
             if _ea_allowed(tri, p):
                 position = open_pos(tri, price, i)
+            continue
+        if tri == position["dir"] and p.get("stack"):        # Aufstocken: jedes weitere Signal in dieselbe Richtung kauft nach (gewichteter Durchschnitt)
+            if position["n"] < p["max_entries"]:
+                add = (margin * leverage) / price
+                position["entry"] = (position["entry"] * position["size"] + price * add) / (position["size"] + add)
+                position["size"] += add
+                position["n"] += 1
+                counts[tri] += 1
+                if position["prot"]:
+                    nb_ = _gb_be_px(tri, position["entry"], position["size"], p)
+                    if _better(tri, position["sl"], nb_):
+                        position["sl"] = nb_
             continue
         if tri == position["dir"] or p["exit_mode"] != "flip":
             continue
