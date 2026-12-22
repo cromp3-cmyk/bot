@@ -12,8 +12,9 @@ Signale (bei Kerzenschluss):
 Handel (Wunsch des Nutzers, steht nicht im Script):
   - jedes BUY kauft (Aufstocken, bis max. Einstiege), jedes SELL verkauft ebenso,
   - das ERSTE Gegensignal schliesst die ganze Position und oeffnet die Gegenrichtung,
-  - ab X $ Gewinn der Position (tm_be_usd) geht der SL auf den Einstieg (Durchschnittspreis).
-  Sonst kein SL und kein TP.
+  - ab X $ Gewinn der Position (tm_be_usd) geht der SL auf den Einstieg (Durchschnittspreis),
+  - optional fester SL in $ Verlust auf die ganze Position (tm_sl_usd, 0 = aus; gilt, bis der SL auf den Einstieg gegangen ist).
+  Sonst kein TP.
 
 Positionsverwaltung und Backtest-Simulation kommen aus der gemeinsamen EMA-Winkel-Engine (greenblock._ea_signal / _ea_sl_tp / _ea_simulate).
 """
@@ -24,7 +25,7 @@ import itertools
 import random
 
 GB = None
-TF_OPTS = ["1m", "2m", "3m", "5m", "10m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h"]
+TF_OPTS = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "12m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h"]
 
 
 def _g():
@@ -66,7 +67,7 @@ def tm_params(cfg):
         "src": src if src in ("both", "tmo1", "tmo2") else "both",
         "ext1": _on(cfg, "tm_ext1"), "ext2": _on(cfg, "tm_ext2"), "first": _on(cfg, "tm_first"),
         "stack": _on(cfg, "tm_stack", "true"), "max_entries": max(1, min(50, int(_f(cfg, "tm_max_entries", 5)))),
-        "be_usd": max(0.0, _f(cfg, "tm_be_usd", 0.0)),
+        "be_usd": max(0.0, _f(cfg, "tm_be_usd", 0.0)), "sl_usd": max(0.0, _f(cfg, "tm_sl_usd", 0.0)),
     }
 
 
@@ -361,7 +362,8 @@ async def run_tm_backtest(symbol, cfg, days, exclude_top_n=1):
                 f"{', nur das erste Signal zählt' if p['first'] else ''}, Einstieg zum Schlusskurs der TMO-1-Kerze. "
                 + (f"Jedes weitere Signal in dieselbe Richtung kauft nach (max. {p['max_entries']} Einstiege, Durchschnittspreis), " if p["stack"] else "Weitere Signale in dieselbe Richtung werden ignoriert, ")
                 + f"das erste Gegensignal schließt alles und dreht, Richtung {ep['direction']}. "
-                + (f"Ab {p['be_usd']:g} $ Gewinn der Position geht der SL auf den Einstieg. " if p["be_usd"] > 0 else "Kein SL und kein TP (nur Gegensignal). ")
+                + (f"Fester SL bei {p['sl_usd']:g} $ Verlust der ganzen Position. " if p["sl_usd"] > 0 else "Kein fester SL. ")
+                + (f"Ab {p['be_usd']:g} $ Gewinn der Position geht der SL auf den Einstieg. " if p["be_usd"] > 0 else "Kein SL auf Einstieg. ") + "Kein TP (Ausstieg nur über SL oder Gegensignal). "
                 + f"{counts['long']} Long-/{counts['short']} Short-Einstiege (inkl. Nachkäufe). SL intrabar über Hoch/Tief. Die ersten {w} Kerzen (und je Zeitrahmen {w} Kerzen) sind Einlaufzeit und werden nicht gehandelt. "
                   "Höhere Zeitrahmen zählen erst, wenn ihre Kerze abgeschlossen ist.",
         "signals_buy": counts["long"], "signals_sell": counts["short"],
@@ -376,8 +378,13 @@ async def run_tm_backtest(symbol, cfg, days, exclude_top_n=1):
 # Chart (Dashboard): Kerzen + BUY/SELL-Pfeile + Positionen (Einstieg / SL auf Einstieg) + TMO 1 im unteren Fenster
 # ----------------------------------------------------------------------------
 def _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, start_i):
-    """Leichte Nachbildung der Engine nur fuer die Anzeige: Positionen mit Aufstocken, Dreh und SL auf Einstieg -> Liste von Boxen."""
+    """Leichte Nachbildung der Engine nur fuer die Anzeige: Positionen mit Aufstocken, Dreh, festem SL und SL auf Einstieg -> Liste von Boxen."""
+    sl_usd = p.get("sl_usd", 0.0)
     boxes, pos = [], None
+
+    def sl0(d, avg, size):
+        return (avg - (1 if d == "long" else -1) * sl_usd / size) if sl_usd > 0 else None
+
     n = len(c)
 
     def close(i, t_end):
@@ -390,27 +397,28 @@ def _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, start_i):
             d = pos["dir"]
             if pos["sl"] is not None and ((d == "long" and l[i] <= pos["sl"]) or (d == "short" and h[i] >= pos["sl"])):
                 close(i, ts[i] // 1000)
-            elif p["be_usd"] > 0 and pos["sl"] is None:
+            elif p["be_usd"] > 0 and not pos.get("be"):
                 move = p["be_usd"] / pos["size"]
                 if (d == "long" and h[i] - pos["avg"] >= move) or (d == "short" and pos["avg"] - l[i] >= move):
-                    pos["sl"] = pos["avg"]
+                    pos["sl"], pos["be"] = pos["avg"], True
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         if tri is None:
             continue
         px = c[i]
         if pos is None:
             pos = {"dir": tri, "avg": px, "size": margin * lev / px, "n": 1, "i0": i, "t1": ts[i] // 1000, "sl": None}
+            pos["sl"] = sl0(tri, px, pos["size"])
         elif pos["dir"] == tri:
             if p["stack"] and pos["n"] < p["max_entries"]:
                 add = margin * lev / px
                 pos["avg"] = (pos["avg"] * pos["size"] + px * add) / (pos["size"] + add)
                 pos["size"] += add
                 pos["n"] += 1
-                if pos["sl"] is not None:
-                    pos["sl"] = pos["avg"]
+                pos["sl"] = pos["avg"] if pos.get("be") else sl0(tri, pos["avg"], pos["size"])
         else:
             close(i, ts[i] // 1000)
             pos = {"dir": tri, "avg": px, "size": margin * lev / px, "n": 1, "i0": i, "t1": ts[i] // 1000, "sl": None}
+            pos["sl"] = sl0(tri, px, pos["size"])
     if pos is not None:
         boxes.append({"t1": pos["t1"], "t2": ts[-1] // 1000, "entry": pos["avg"], "sl": pos["sl"], "tp": None, "tp2": None, "kind": pos["dir"], "result": ""})
     return boxes
@@ -452,9 +460,9 @@ async def tm_chart_payload(symbol, cfg, tf):
 TM_MC_PARAMS = {
     "len": ("tm_len", int, 0, True), "calc": ("tm_calc", int, 0, True), "smooth": ("tm_smooth", int, 0, True),
     "ob": ("tm_ob", float, 1, True), "os": ("tm_os", float, 1, True),
-    "be_usd": ("tm_be_usd", float, 2, False), "max_entries": ("tm_max_entries", int, 0, False),
+    "be_usd": ("tm_be_usd", float, 2, False), "sl_usd": ("tm_sl_usd", float, 2, False), "max_entries": ("tm_max_entries", int, 0, False),
 }
-_ZERO_OK = ("be_usd",)
+_ZERO_OK = ("be_usd", "sl_usd")
 
 
 def _apply(cfg, over):

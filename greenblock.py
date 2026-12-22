@@ -1471,7 +1471,7 @@ def _ea_cfg(cfg):
     if cfg.get("entry_mode") == "tmo_scalper":       # TMO Scalper: jedes Signal in Richtung kauft (Aufstocken), das erste Gegensignal schliesst und dreht; ab X $ Gewinn SL auf den Einstieg
         c = dict(cfg)
         c.update({
-            "ea_resolution": cfg.get("tm_resolution", "1m"), "ea_alternate": "false", "ea_sl_usd": 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
+            "ea_resolution": cfg.get("tm_resolution", "1m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("tm_sl_usd", 0), "ea_tp_usd": 0, "ea_tp_mode": "single",
             "ea_be_trigger_usd": cfg.get("tm_be_usd", 0), "ea_be_plus_usd": 0, "ea_be_after_tp1": "false", "ea_sl_to_tp1_on_tp2": "false",
             "ea_exit_mode": "flip", "ea_direction": cfg.get("tm_direction", "both"),
             "ea_stack": cfg.get("tm_stack", "true"), "ea_max_entries": cfg.get("tm_max_entries", 5),
@@ -2183,12 +2183,21 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                 "tps": (lv_fn(direction, price, i) if lv_fn else _gb_ladder(direction, price, size, p)), "done": 0, "prot": False,
                 "half": (half_fn(direction, price, i) if half_fn else None)}
 
+    def _bt_close_x(trades_, *a_, **k_):           # aufgestockte Positionen (TMO Scalper): Anzahl Einstiege + Nachkaeufe an den Trade haengen
+        n0_ = len(trades_)
+        _bt_close_trade(trades_, *a_, **k_)
+        if position is not None and position.get("n", 1) > 1 and len(trades_) > n0_:
+            t_ = trades_[-1]
+            t_["entries"] = position["n"]
+            t_["adds"] = list(position.get("adds") or [])
+            t_["reason"] = f'{t_.get("reason", "")} ×{position["n"]} Einstiege'
+
     for i in range(max(start_i, 1), n):
         if position is not None and position["entry_i"] < i:
             d, e, sl, tp = position["dir"], position["entry"], position["sl"], position["tp"]
             if sl is not None and ((d == "long" and l[i] <= sl) or (d == "short" and h[i] >= sl)):
                 prot = position["prot"]
-                _bt_close_trade(trades, d, e, sl, position["size"], i, position["entry_i"], "EA-SL-TP1" if prot == "tp1" else "EA-BREAKEVEN" if prot else "EA-SL", ts=ts)
+                _bt_close_x(trades, d, e, sl, position["size"], i, position["entry_i"], "EA-SL-TP1" if prot == "tp1" else "EA-BREAKEVEN" if prot else "EA-SL", ts=ts)
                 position = None
                 opp = "short" if d == "long" else "long"
                 if p["always"] in ("sl", "all") and _ea_allowed(opp, p):
@@ -2201,14 +2210,14 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                         break
                     k = position["done"]
                     if (k == len(lad) - 1 and not p.get("keep_rest")) or pct >= 99.5:
-                        _bt_close_trade(trades, d, e, px, position["size"], i, position["entry_i"], f"EA-TP{k + 1}", ts=ts)
+                        _bt_close_x(trades, d, e, px, position["size"], i, position["entry_i"], f"EA-TP{k + 1}", ts=ts)
                         position = None
                         opp = "short" if d == "long" else "long"
                         if p["always"] == "all" and _ea_allowed(opp, p):
                             position = open_pos(opp, px, i)
                         break
                     cs = position["size"] * pct / 100.0
-                    _bt_close_trade(trades, d, e, px, cs, i, position["entry_i"], f"EA-TP{k + 1}", ts=ts)
+                    _bt_close_x(trades, d, e, px, cs, i, position["entry_i"], f"EA-TP{k + 1}", ts=ts)
                     position["size"] -= cs
                     position["done"] = k + 1
                     if k == 0 and p["be"] and _better(d, position["sl"], _gb_be_px(d, e, position["size"], p)):
@@ -2216,7 +2225,7 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                     elif k == 1 and p["sl_to_tp1"] and _better(d, position["sl"], lad[0][0]):
                         position["sl"], position["prot"] = lad[0][0], "tp1"
             elif tp is not None and ((d == "long" and h[i] >= tp) or (d == "short" and l[i] <= tp)):
-                _bt_close_trade(trades, d, e, tp, position["size"], i, position["entry_i"], "EA-TP", ts=ts)
+                _bt_close_x(trades, d, e, tp, position["size"], i, position["entry_i"], "EA-TP", ts=ts)
                 position = None
                 opp = "short" if d == "long" else "long"
                 if p["always"] == "all" and _ea_allowed(opp, p):
@@ -2253,7 +2262,7 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                 if _ea_angle_exit(position["dir"], xl[i], xs[i], p["invert"]):
                     fall = (position["dir"] == "long") != p["invert"]
                     xpx = (xl_px[i] if fall else xs_px[i]) if xl_px is not None else None
-                    _bt_close_trade(trades, position["dir"], position["entry"], xpx if xpx is not None else c[i], position["size"], i, position["entry_i"], "EA-EMA-EXIT" if p.get("exit_ema") else "EA-ANGLE", ts=ts)
+                    _bt_close_x(trades, position["dir"], position["entry"], xpx if xpx is not None else c[i], position["size"], i, position["entry_i"], "EA-EMA-EXIT" if p.get("exit_ema") else "EA-ANGLE", ts=ts)
                     position = None
             continue
         if p["invert"]:
@@ -2268,19 +2277,22 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                 position["entry"] = (position["entry"] * position["size"] + price * add) / (position["size"] + add)
                 position["size"] += add
                 position["n"] += 1
+                position.setdefault("adds", []).append({"i": i, "price": price})
                 counts[tri] += 1
                 if position["prot"]:
                     nb_ = _gb_be_px(tri, position["entry"], position["size"], p)
                     if _better(tri, position["sl"], nb_):
                         position["sl"] = nb_
+                else:
+                    position["sl"] = _gb_levels(tri, position["entry"], position["size"], p)[0]      # fester SL bezieht sich auf die ganze (aufgestockte) Position
             continue
         if tri == position["dir"] or p["exit_mode"] != "flip":
             continue
         ok = _ea_allowed(tri, p)
-        _bt_close_trade(trades, position["dir"], position["entry"], price, position["size"], i, position["entry_i"], "EA-FLIP" if ok else "EA-EXIT-DIR", ts=ts)
+        _bt_close_x(trades, position["dir"], position["entry"], price, position["size"], i, position["entry_i"], "EA-FLIP" if ok else "EA-EXIT-DIR", ts=ts)
         position = open_pos(tri, price, i) if ok else None
     if position is not None:
-        _bt_close_trade(trades, position["dir"], position["entry"], c[n - 1], position["size"], n - 1, position["entry_i"], "END-OF-BACKTEST", ts=ts)
+        _bt_close_x(trades, position["dir"], position["entry"], c[n - 1], position["size"], n - 1, position["entry_i"], "END-OF-BACKTEST", ts=ts)
     return trades, counts
 
 
