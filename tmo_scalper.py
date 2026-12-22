@@ -389,7 +389,7 @@ async def run_tm_backtest(symbol, cfg, days, exclude_top_n=1):
 # ----------------------------------------------------------------------------
 # Chart (Dashboard): Kerzen + BUY/SELL-Pfeile + Positionen (Einstieg / SL auf Einstieg) + TMO 1 im unteren Fenster
 # ----------------------------------------------------------------------------
-def _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, start_i):
+def _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, start_i, marks=None):
     """Leichte Nachbildung der Engine nur fuer die Anzeige: Positionen mit Aufstocken, Dreh, festem SL und SL auf Einstieg -> Liste von Boxen."""
     sl_usd = p.get("sl_usd", 0.0)
     boxes, pos = [], None
@@ -420,7 +420,11 @@ def _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, start_i):
         if pos is None:
             pos = {"dir": tri, "avg": px, "size": margin * lev / px, "n": 1, "i0": i, "t1": ts[i] // 1000, "sl": None}
             pos["sl"] = sl0(tri, px, pos["size"])
+            if marks is not None:
+                marks.append((i, tri, 1, "open"))
         elif pos["dir"] == tri:
+            if marks is not None:
+                marks.append((i, tri, pos["n"] + 1, "add" if (p["stack"] and pos["n"] < p["max_entries"]) else "skip"))
             if p["stack"] and pos["n"] < p["max_entries"]:
                 add = margin * lev / px
                 pos["avg"] = (pos["avg"] * pos["size"] + px * add) / (pos["size"] + add)
@@ -431,6 +435,8 @@ def _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, start_i):
             close(i, ts[i] // 1000)
             pos = {"dir": tri, "avg": px, "size": margin * lev / px, "n": 1, "i0": i, "t1": ts[i] // 1000, "sl": None}
             pos["sl"] = sl0(tri, px, pos["size"])
+            if marks is not None:
+                marks.append((i, tri, 1, "flip"))
     if pos is not None:
         boxes.append({"t1": pos["t1"], "t2": ts[-1] // 1000, "entry": pos["avg"], "sl": pos["sl"], "tp": None, "tp2": None, "kind": pos["dir"], "result": ""})
     return boxes
@@ -448,16 +454,23 @@ async def tm_chart_payload(symbol, cfg, tf):
     ts, o, h, l, c = bg
     m = len(c)
     w = tm_warm(p)
-    markers = []
-    for i in range(m):
-        if sg["buy"][i] or sg["sell"][i]:
-            long_ = sg["buy"][i]
-            markers.append({"time": ts[i] // 1000, "kind": "long" if long_ else "short", "price": c[i], "text": f"{'▲ BUY' if long_ else '▼ SELL'} {sg['tag'][i]}"})
     margin, lev = float(cfg.get("margin", 100)), float(cfg.get("leverage", 10))
     direction = str(cfg.get("tm_direction", "both"))
     buy = [x and direction in ("both", "long") for x in sg["buy"]]
     sell = [x and direction in ("both", "short") for x in sg["sell"]]
-    boxes = _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, w)
+    marks = []
+    boxes = _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, w, marks)
+    ADD = ["", "", "#facc15", "#fb923c", "#f472b6", "#a78bfa", "#38bdf8", "#2dd4bf", "#a3e635", "#e5e7eb"]      # Farbe je Nachkauf (2., 3., 4. ...)
+    markers = []
+    for i, d_, n_, act in marks:
+        long_ = d_ == "long"
+        base_ = f"{'▲ BUY' if long_ else '▼ SELL'} {sg['tag'][i]}"
+        if act in ("open", "flip"):
+            markers.append({"time": ts[i] // 1000, "kind": d_, "price": c[i], "text": base_ + (" ⟲" if act == "flip" else "")})
+        elif act == "add":
+            markers.append({"time": ts[i] // 1000, "kind": d_, "price": c[i], "color": ADD[min(n_, len(ADD) - 1)], "text": f"+{n_ - 1} {'BUY' if long_ else 'SELL'} {sg['tag'][i]}"})
+        else:
+            markers.append({"time": ts[i] // 1000, "kind": d_, "price": c[i], "color": "#6b7280", "text": f"✕ {'BUY' if long_ else 'SELL'} (max)" if p["stack"] else f"✕ {'BUY' if long_ else 'SELL'} (ignoriert)"})
     candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(m)]
     t_first = candles[0]["time"]
     lb = [t_ for t_ in boxes if t_["t1"] >= t_first][-40:]

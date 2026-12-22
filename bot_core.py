@@ -6303,8 +6303,8 @@ function wacSigMarkers(d) {
     : m.kind === 'hold_long' || m.kind === 'hold_short'
     ? {time: m.time, position: m.kind === 'hold_long' ? 'belowBar' : 'aboveBar', color: m.kind === 'hold_long' ? '#21c997' : '#cc24e2', shape: 'circle', size: 0, text: m.text || '◆'}
     : m.kind === 'long'
-    ? {time: m.time, position: 'belowBar', color: '#22c55e', shape: 'arrowUp', text: m.text || ''}
-    : {time: m.time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: m.text || ''});
+    ? {time: m.time, position: 'belowBar', color: m.color || '#22c55e', shape: 'arrowUp', text: m.text || ''}
+    : {time: m.time, position: 'aboveBar', color: m.color || '#ef4444', shape: 'arrowDown', text: m.text || ''});
   const st = (d.structure || []).map(e => ({time: e.time, position: e.dir > 0 ? 'belowBar' : 'aboveBar', color: e.dir > 0 ? '#1fcf6e' : '#f0354b',
     shape: e.kind === 'CHoCH' ? 'square' : 'circle', text: e.kind}));
   const tm = (d.trade_marks || []).map(m => m.kind === 'entry'
