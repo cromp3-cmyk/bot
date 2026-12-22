@@ -60,8 +60,10 @@ def _tfs(tf):
 
 def tm_params(cfg):
     src = str(cfg.get("tm_src", "both")).lower()
+    tf1 = _tf(cfg, "tm_resolution", "1m")
     return {
-        "tf1": _tf(cfg, "tm_resolution", "1m"), "tf2": _tf(cfg, "tm_tf2", "2m"), "tf3": _tf(cfg, "tm_tf3", "3m"),
+        "tf1": tf1, "tf2": _tf(cfg, "tm_tf2", "2m"), "tf3": _tf(cfg, "tm_tf3", "3m"),
+        "tfc": _tf(cfg, "tm_chart_tf", tf1),       # Chart-Zeitrahmen = Raster, auf dem Signale ausgewertet und gehandelt wird (leer = wie TMO 1)
         "len": max(2, min(200, int(_f(cfg, "tm_len", 14)))), "calc": max(1, min(100, int(_f(cfg, "tm_calc", 5)))), "smooth": max(1, min(100, int(_f(cfg, "tm_smooth", 3)))),
         "ob": _f(cfg, "tm_ob", 9.0), "os": -abs(_f(cfg, "tm_os", -9.0)),
         "src": src if src in ("both", "tmo1", "tmo2") else "both",
@@ -121,49 +123,41 @@ def _calc(tag, b, p, cache):
     return r
 
 
-def tm_signals(b1, b2, b3, p, cache=None):
-    """b1 = Kerzen von TMO 1 (Handelszeitrahmen), b2 / b3 = Kerzen von TMO 2 / TMO 3 (jeweils nur ABGESCHLOSSENE Kerzen), je (ts, o, h, l, c).
-    Alle Signale werden auf das Raster von TMO 1 gelegt (Einstieg zum Schluss der Kerze, in der das Signal fertig ist).
-    -> dict(buy, sell, tag, m1, s1, m2, s2, m3, s3). tag = '1', '2' oder '12' (welcher TMO das Signal gibt)."""
-    ts1, ts2, ts3 = b1[0], b2[0], b3[0]
-    n = len(ts1)
+def tm_signals(b1, b2, b3, p, cache=None, bg=None):
+    """b1 / b2 / b3 = Kerzen von TMO 1 / 2 / 3 (nur ABGESCHLOSSENE Kerzen), je (ts, o, h, l, c). bg = Kerzen des Chart-Zeitrahmens (Handelsraster, leer = b1).
+    Wie in TradingView: Main/Signal jedes TMO werden auf die Chart-Kerzen gelegt (letzter abgeschlossener Wert), Kreuzungen werden von Chart-Kerze zu Chart-Kerze erkannt.
+    -> dict(buy, sell, tag, m1, s1, m2, s2, m3, s3, gm1, gs1). tag = '1', '2' oder '12' (welcher TMO das Signal gibt)."""
+    if bg is None:
+        bg = b1
+    ts1, ts2, ts3, tg = b1[0], b2[0], b3[0], bg[0]
+    n = len(tg)
     m1, s1 = _calc("1", b1, p, cache)
     m2, s2 = _calc("2", b2, p, cache)
     m3, s3 = _calc("3", b3, p, cache)
-    r1, r2, r3 = _tfs(p["tf1"]) * 1000, _tfs(p["tf2"]) * 1000, _tfs(p["tf3"]) * 1000
+    r1, r2, r3, rg = _tfs(p["tf1"]) * 1000, _tfs(p["tf2"]) * 1000, _tfs(p["tf3"]) * 1000, _tfs(p["tfc"]) * 1000
     e1 = [t + r1 for t in ts1]
     e2 = [t + r2 for t in ts2]
     e3 = [t + r3 for t in ts3]
+    eg = [t + rg for t in tg]
     w = tm_warm(p)
+    k1 = [bisect.bisect_right(e1, x) - 1 for x in eg]      # letzte abgeschlossene Kerze je TMO zum Schluss der Chart-Kerze
+    k2 = [bisect.bisect_right(e2, x) - 1 for x in eg]
+    k3 = [bisect.bisect_right(e3, x) - 1 for x in eg]
     rb, rs = [0] * n, [0] * n          # Bits: 1 = TMO 1, 2 = TMO 2
-    if p["src"] in ("both", "tmo1"):
-        for i in range(max(1, w), n):
-            up = m1[i] > s1[i] and m1[i - 1] <= s1[i - 1]
-            dn = s1[i] > m1[i] and s1[i - 1] <= m1[i - 1]
-            if not (up or dn):
-                continue
-            j = bisect.bisect_right(e2, e1[i]) - 1       # letzte abgeschlossene TMO-2-Kerze
-            if j < w:
-                continue
-            if up and m2[j] > s2[j] and (not p["ext1"] or m1[i] < p["os"]):
+    for i in range(max(1, w), n):
+        if p["src"] in ("both", "tmo1") and k1[i] >= w and k1[i - 1] >= 0 and k1[i] != k1[i - 1] and k2[i] >= w:
+            a, b_ = k1[i], k1[i - 1]
+            j = k2[i]
+            if m1[a] > s1[a] and m1[b_] <= s1[b_] and m2[j] > s2[j] and (not p["ext1"] or m1[a] < p["os"]):
                 rb[i] |= 1
-            if dn and m2[j] < s2[j] and (not p["ext1"] or m1[i] > p["ob"]):
+            if s1[a] > m1[a] and s1[b_] <= m1[b_] and m2[j] < s2[j] and (not p["ext1"] or m1[a] > p["ob"]):
                 rs[i] |= 1
-    if p["src"] in ("both", "tmo2"):
-        for j in range(max(1, w), len(ts2)):
-            up = m2[j] > s2[j] and m2[j - 1] <= s2[j - 1]
-            dn = s2[j] > m2[j] and s2[j - 1] <= m2[j - 1]
-            if not (up or dn):
-                continue
-            k = bisect.bisect_right(e3, e2[j]) - 1
-            if k < w:
-                continue
-            i = bisect.bisect_left(e1, e2[j])            # erste TMO-1-Kerze, die am/nach dem Schluss der TMO-2-Kerze endet
-            if i >= n or i < w:
-                continue
-            if up and m3[k] > s3[k] and (not p["ext2"] or m2[j] < p["os"]):
+        if p["src"] in ("both", "tmo2") and k2[i] >= w and k2[i - 1] >= 0 and k2[i] != k2[i - 1] and k3[i] >= w:
+            a, b_ = k2[i], k2[i - 1]
+            k = k3[i]
+            if m2[a] > s2[a] and m2[b_] <= s2[b_] and m3[k] > s3[k] and (not p["ext2"] or m2[a] < p["os"]):
                 rb[i] |= 2
-            if dn and m3[k] < s3[k] and (not p["ext2"] or m2[j] > p["ob"]):
+            if s2[a] > m2[a] and s2[b_] <= m2[b_] and m3[k] < s3[k] and (not p["ext2"] or m2[a] > p["ob"]):
                 rs[i] |= 2
     buy, sell, tag = [False] * n, [False] * n, [""] * n
     last = 0
@@ -179,7 +173,15 @@ def tm_signals(b1, b2, b3, p, cache=None):
             buy[i], tag[i], last = True, ("12" if b_ == 3 else str(b_)), 1
         elif s_:
             sell[i], tag[i], last = True, ("12" if s_ == 3 else str(s_)), -1
-    return {"buy": buy, "sell": sell, "tag": tag, "m1": m1, "s1": s1, "m2": m2, "s2": s2, "m3": m3, "s3": s3}
+    gm1 = [m1[k] if k >= 0 else 0.0 for k in k1]
+    gs1 = [s1[k] if k >= 0 else 0.0 for k in k1]
+    return {"buy": buy, "sell": sell, "tag": tag, "m1": m1, "s1": s1, "m2": m2, "s2": s2, "m3": m3, "s3": s3, "gm1": gm1, "gs1": gs1}
+
+
+def _aggc(c1, p):
+    """1m-Kerzen -> Kerzen des Chart-Zeitrahmens (Handelsraster)."""
+    G = _g()
+    return tuple(G._agg_minutes(c1, _tfs(p["tfc"]) // 60)[:5])
 
 
 def _agg3(c1, p):
@@ -192,16 +194,20 @@ def _agg3(c1, p):
 # Kerzen holen (live / Chart)
 # ----------------------------------------------------------------------------
 def _counts(p, n1):
+    """n1 = Anzahl Chart-Kerzen -> noetige Kerzen je (TMO 1, TMO 2, TMO 3, Chart)."""
     w = tm_warm(p)
-    r1, r2, r3 = _tfs(p["tf1"]), _tfs(p["tf2"]), _tfs(p["tf3"])
-    return n1, w + int(n1 * r1 / r2) + 10, w + int(n1 * r1 / r3) + 10
+    r1, r2, r3, rg = _tfs(p["tf1"]), _tfs(p["tf2"]), _tfs(p["tf3"]), _tfs(p["tfc"])
+    return w + int(n1 * rg / r1) + 10, w + int(n1 * rg / r2) + 10, w + int(n1 * rg / r3) + 10, n1
 
 
 async def _fetch3(symbol, cfg, p, n1):
     from ema_target import _fetch
     cn = _counts(p, n1)
     out = []
-    for tf, n_ in zip((p["tf1"], p["tf2"], p["tf3"]), cn):
+    for tf, n_ in zip((p["tf1"], p["tf2"], p["tf3"], p["tfc"]), cn):
+        if len(out) == 3 and tf == p["tf1"]:
+            out.append(out[0])
+            break
         g = await _fetch(symbol, cfg, tf, n_)
         if not g or len(g[4]) < tm_warm(p) + 5:
             return None
@@ -222,7 +228,7 @@ def _tm_key(cfg):
 
 
 async def tm_step(symbol):
-    """Live (ca. jede Sekunde): SL/Break-Even gegen den Live-Preis; bei jeder neuen geschlossenen Kerze von TMO 1 werden die Signale ausgewertet."""
+    """Live (ca. jede Sekunde): SL/Break-Even gegen den Live-Preis; bei jeder neuen geschlossenen Chart-Kerze werden die Signale ausgewertet."""
     from ema_target import _fetch
     G = _g()
     b = G.BOTS[symbol]
@@ -247,18 +253,21 @@ async def tm_step(symbol):
         _TM_CACHE.pop(symbol, None)
         return
     p = tm_params(cfg)
-    rs = [_tfs(p["tf1"]), _tfs(p["tf2"]), _tfs(p["tf3"])]
+    rs = [_tfs(p["tf1"]), _tfs(p["tf2"]), _tfs(p["tf3"]), _tfs(p["tfc"])]
+    sep = p["tfc"] != p["tf1"]       # Chart-Zeitrahmen weicht von TMO 1 ab -> eigene Kerzen holen
     price = st.get("last_price")
     if st["position"] is not None:
         await G._ea_sl_tp(symbol, price)
     last = st.get("tm_last_ts")
     cache = _TM_CACHE.get(symbol)
-    ft = st.setdefault("tm_ft", [0.0, 0.0, 0.0])
-    gots = list(cache["g"]) if cache else [None, None, None]
+    ft = st.setdefault("tm_ft", [0.0, 0.0, 0.0, 0.0])
+    if len(ft) < 4:
+        ft.extend([0.0] * (4 - len(ft)))
+    gots = list(cache["g"]) if cache else [None, None, None, None]
     w = tm_warm(p)
     cn = _counts(p, w + 300)
-    tfl = (p["tf1"], p["tf2"], p["tf3"])
-    for idx in range(3):
+    tfl = (p["tf1"], p["tf2"], p["tf3"], p["tfc"])
+    for idx in range(4 if sep else 3):
         g = gots[idx]
         due = int(now // rs[idx]) * rs[idx] * 1000          # bis hierher muss die letzte abgeschlossene Kerze reichen
         stale = g is None or g[0][-1] + rs[idx] * 1000 < due
@@ -268,33 +277,35 @@ async def tm_step(symbol):
             gx = await _fetch(symbol, cfg, tfl[idx], cn[idx])
             if gx and len(gx[4]) > w + 3:
                 gots[idx] = tuple(list(x) for x in gx[:5])
+    if not sep:
+        gots[3] = gots[0]
     if any(g is None for g in gots):
         return
-    ts1, c1 = gots[0][0], gots[0][4]
+    ts1, c1 = gots[3][0], gots[3][4]
     age = (now * 1000 - ts1[-1]) / 1000
     plausible = price is None or not c1[-1] or abs(c1[-1] - price) / price * 100 <= 2.0
-    if age > 300 + rs[0] or not plausible:
+    if age > 300 + rs[3] or not plausible:
         return
-    for idx in (1, 2):        # hoehere Zeitrahmen muessen bis zur aktuellen Kerzengrenze reichen, sonst waere die Ausrichtung veraltet
+    for idx in (0, 1, 2):        # hoehere Zeitrahmen muessen bis zur aktuellen Kerzengrenze reichen, sonst waere die Ausrichtung veraltet
         if gots[idx][0][-1] + rs[idx] * 1000 < int(now // rs[idx]) * rs[idx] * 1000:
             return
-    key = (gots[0][0][-1], gots[1][0][-1], gots[2][0][-1], _tm_key(cfg))
+    key = (gots[0][0][-1], gots[1][0][-1], gots[2][0][-1], gots[3][0][-1], _tm_key(cfg))
     if cache is None or cache.get("key") != key:
-        sg = await asyncio.to_thread(tm_signals, gots[0], gots[1], gots[2], p, _CALC_CACHE)
+        sg = await asyncio.to_thread(tm_signals, gots[0], gots[1], gots[2], p, _CALC_CACHE, gots[3])
         cache = {"key": key, "g": gots, "buy": sg["buy"], "sell": sg["sell"], "tag": sg["tag"]}
         _TM_CACHE[symbol] = cache
-    ts, c = gots[0][0], gots[0][4]
+    ts, c = gots[3][0], gots[3][4]
     if last is not None and ts[-1] <= last:
         if now - st.get("tm_hb", 0.0) > 300:
             st["tm_hb"] = now
-            G.debug_log(f"🟢 [{symbol}] TMO Scalper läuft ({p['tf1']}/{p['tf2']}/{p['tf3']}): Position={st['position'] or 'flach'}, Preis={price}")
+            G.debug_log(f"🟢 [{symbol}] TMO Scalper läuft (Chart {p['tfc']}, TMO {p['tf1']}/{p['tf2']}/{p['tf3']}): Position={st['position'] or 'flach'}, Preis={price}")
         return
     first = last is None
     new_idx = [len(ts) - 1] if first else [i for i in range(len(ts)) if ts[i] > last]
     st["tm_last_ts"] = ts[-1]
     if first:
         st["tm_hb"] = now
-        G.debug_log(f"🟢 [{symbol}] TMO Scalper gestartet (TMO 1 {p['tf1']}, TMO 2 {p['tf2']}, TMO 3 {p['tf3']}, Länge {p['len']}/{p['calc']}/{p['smooth']}): wartet auf das nächste Signal")
+        G.debug_log(f"🟢 [{symbol}] TMO Scalper gestartet (Chart {p['tfc']}, TMO 1 {p['tf1']}, TMO 2 {p['tf2']}, TMO 3 {p['tf3']}, Länge {p['len']}/{p['calc']}/{p['smooth']}): wartet auf das nächste Signal")
         return
     for i in new_idx:
         tri = "long" if cache["buy"][i] else "short" if cache["sell"][i] else None
@@ -321,7 +332,7 @@ async def _load_1m(symbol, cfg, p, days):
     G = _g()
     max_c = G.BACKTEST_MAX_CANDLES.get("green_block", 100_000)
     w = tm_warm(p)
-    warm_min = int(w * max(_tfs(p["tf1"]), _tfs(p["tf2"]), _tfs(p["tf3"])) / 60) + 5
+    warm_min = int(w * max(_tfs(p["tf1"]), _tfs(p["tf2"]), _tfs(p["tf3"]), _tfs(p["tfc"])) / 60) + 5
     want_days = days + warm_min / 1440.0
     c1, err = await G._fetch_cached_mo7_backtest_candles(symbol, "1m", want_days, max_c, market_type=cfg.get("binance_market_type", "spot"))
     if err:
@@ -344,22 +355,23 @@ async def run_tm_backtest(symbol, cfg, days, exclude_top_n=1):
     if err:
         return {"error": err}
     b1, b2, b3 = await asyncio.to_thread(_agg3, c1, p)
+    bg = b1 if p["tfc"] == p["tf1"] else await asyncio.to_thread(_aggc, c1, p)
     w = tm_warm(p)
-    if len(b1[4]) < w + 60 or len(b2[4]) < w + 5 or len(b3[4]) < w + 5:
+    if len(bg[4]) < w + 60 or len(b1[4]) < w + 5 or len(b2[4]) < w + 5 or len(b3[4]) < w + 5:
         return {"error": f"Zu wenig Kerzen für die Einlaufzeit der drei Zeitrahmen ({p['tf1']}/{p['tf2']}/{p['tf3']}, je ≥ {w} Kerzen). Mehr Tage wählen oder kleinere Zeitrahmen."}
-    sg = await asyncio.to_thread(tm_signals, b1, b2, b3, p, None)
-    trades, counts = await asyncio.to_thread(_sim, b1, cfg, sg, w)
+    sg = await asyncio.to_thread(tm_signals, b1, b2, b3, p, None, bg)
+    trades, counts = await asyncio.to_thread(_sim, bg, cfg, sg, w)
     stats = G.summarize_backtest_trades(trades, exclude_top_n)
-    n = len(b1[4])
-    ts = b1[0]
+    n = len(bg[4])
+    ts = bg[0]
     cover = round((ts[-1] - ts[w]) / 86_400_000, 1)
     return {
-        "symbol": symbol, "entry_mode": "ema_angle", "resolution": p["tf1"], "requested_days": days, "actual_days_covered": cover,
+        "symbol": symbol, "entry_mode": "ema_angle", "resolution": p["tfc"], "requested_days": days, "actual_days_covered": cover,
         "candles_processed": n, "candle_cap": G.BACKTEST_MAX_CANDLES.get("green_block", 100_000), "cache_used": False,
-        "note": f"{note0}TMO SCALPER: TMO 1 {p['tf1']}, TMO 2 {p['tf2']}, TMO 3 {p['tf3']}, Länge {p['len']}, Calc {p['calc']}, Smooth {p['smooth']}. "
+        "note": f"{note0}TMO SCALPER: Chart-Zeitrahmen {p['tfc']} (hier wird gehandelt), TMO 1 {p['tf1']}, TMO 2 {p['tf2']}, TMO 3 {p['tf3']}, Länge {p['len']}, Calc {p['calc']}, Smooth {p['smooth']}. "
                 f"Signale: {'TMO 1 und TMO 2' if p['src'] == 'both' else 'nur TMO 1' if p['src'] == 'tmo1' else 'nur TMO 2'}"
                 f"{', nur Extremwerte (BUY unter ' + format(p['os'], 'g') + ', SELL über ' + format(p['ob'], 'g') + ')' if (p['ext1'] or p['ext2']) else ''}"
-                f"{', nur das erste Signal zählt' if p['first'] else ''}, Einstieg zum Schlusskurs der TMO-1-Kerze. "
+                f"{', nur das erste Signal zählt' if p['first'] else ''}, Einstieg zum Schlusskurs der Chart-Kerze. "
                 + (f"Jedes weitere Signal in dieselbe Richtung kauft nach (max. {p['max_entries']} Einstiege, Durchschnittspreis), " if p["stack"] else "Weitere Signale in dieselbe Richtung werden ignoriert, ")
                 + f"das erste Gegensignal schließt alles und dreht, Richtung {ep['direction']}. "
                 + (f"Fester SL bei {p['sl_usd']:g} $ Verlust der ganzen Position. " if p["sl_usd"] > 0 else "Kein fester SL. ")
@@ -425,15 +437,15 @@ def _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, start_i):
 
 
 async def tm_chart_payload(symbol, cfg, tf):
-    if tf in TF_OPTS and tf != cfg.get("tm_resolution"):      # Kerzen-Auswahl oben links im Chart = TMO-1-Zeitrahmen (Handelszeitrahmen) nur fuer die Ansicht
-        cfg = dict(cfg, tm_resolution=tf)
+    if tf in TF_OPTS:      # Kerzen-Auswahl oben links im Chart = Chart-Zeitrahmen (nur fuer die Ansicht)
+        cfg = dict(cfg, tm_chart_tf=tf)
     p = tm_params(cfg)
     got = await _fetch3(symbol, cfg, p, 1000)
     if not got:
         return None
-    b1, b2, b3 = got
-    sg = await asyncio.to_thread(tm_signals, b1, b2, b3, p, None)
-    ts, o, h, l, c = b1
+    b1, b2, b3, bg = got
+    sg = await asyncio.to_thread(tm_signals, b1, b2, b3, p, None, bg)
+    ts, o, h, l, c = bg
     m = len(c)
     w = tm_warm(p)
     markers = []
@@ -449,10 +461,10 @@ async def tm_chart_payload(symbol, cfg, tf):
     candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(m)]
     t_first = candles[0]["time"]
     lb = [t_ for t_ in boxes if t_["t1"] >= t_first][-40:]
-    wt1 = [{"time": ts[i] // 1000, "value": round(sg["m1"][i], 4)} for i in range(w, m)]
-    wt2 = [{"time": ts[i] // 1000, "value": round(sg["s1"][i], 4)} for i in range(w, m)]
+    wt1 = [{"time": ts[i] // 1000, "value": round(sg["gm1"][i], 4)} for i in range(w, m)]
+    wt2 = [{"time": ts[i] // 1000, "value": round(sg["gs1"][i], 4)} for i in range(w, m)]
     return {"lb_trades": lb, "candles": candles, "wt1": wt1, "wt2": wt2, "markers": sorted(markers, key=lambda x_: x_["time"])[-300:], "levels": [], "boxes": [], "gb_lines": [],
-            "entry_mode": "gb", "wt1v": round(sg["m1"][-1], 2), "wt2v": round(sg["s1"][-1], 2), "bars": m}
+            "entry_mode": "gb", "wt1v": round(sg["gm1"][-1], 2), "wt2v": round(sg["gs1"][-1], 2), "bars": m}
 
 
 # ----------------------------------------------------------------------------
@@ -490,9 +502,9 @@ def _row(over, stt, tr, te):
     return out
 
 
-def _mc_compute(b1, b2, b3, cfg, combos, start_i, top_n, deadline):
+def _mc_compute(b1, b2, b3, bg, cfg, combos, start_i, top_n, deadline):
     G = _g()
-    ts = b1[0]
+    ts = bg[0]
     n = len(ts)
     split_ts = ts[start_i + int((n - start_i) * (1 - G.GB_MC_TEST_FRACTION))]
     cache, calc_cache = {}, {}
@@ -502,8 +514,8 @@ def _mc_compute(b1, b2, b3, cfg, combos, start_i, top_n, deadline):
         p = tm_params(c2)
         key = (p["len"], p["calc"], p["smooth"], p["ob"], p["os"])
         if key not in cache:
-            cache[key] = tm_signals(b1, b2, b3, p, calc_cache)
-        trades, _cnt = _sim(b1, c2, cache[key], start_i)
+            cache[key] = tm_signals(b1, b2, b3, p, calc_cache, bg)
+        trades, _cnt = _sim(bg, c2, cache[key], start_i)
         stt, tr, te = _split(trades, split_ts, top_n)
         return _row(over, stt, tr, te)
 
@@ -547,7 +559,8 @@ async def run_tm_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
     if err:
         return {"error": err}
     b1, b2, b3 = await asyncio.to_thread(_agg3, c1, wp)
-    n = len(b1[4])
+    bg = b1 if wp["tfc"] == wp["tf1"] else await asyncio.to_thread(_aggc, c1, wp)
+    n = len(bg[4])
     if n > G.GB_MC_MAX_CANDLES:
         return {"error": f"Zu viele Kerzen ({n}) für den Test - kürzeren Zeitraum oder größeren TMO-1-Zeitrahmen wählen."}
     start_i = tm_warm(wp)
@@ -584,7 +597,7 @@ async def run_tm_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
                 combos.append(o_)
         note = (f"Zufall: {len(combos)} von {space} möglichen Kombinationen gezogen. " + note).strip()
     deadline = time.time() + G.GB_MC_TIME_BUDGET
-    results, baseline = await asyncio.to_thread(_mc_compute, b1, b2, b3, cfg, combos, start_i, exclude_top_n, deadline)
+    results, baseline = await asyncio.to_thread(_mc_compute, b1, b2, b3, bg, cfg, combos, start_i, exclude_top_n, deadline)
     reliable = [r for r in results if r["trades"] >= G.GB_MC_MIN_RELIABLE_TRADES]
     robust = [r for r in reliable if r["pnl_train"] > 0 and r["pnl_test"] > 0 and r["trades_test"] >= 3]
     best = sorted(results, key=lambda r: (r["trades"] >= G.GB_MC_MIN_RELIABLE_TRADES, r["total_pnl_usd"]), reverse=True)
@@ -597,7 +610,7 @@ async def run_tm_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
         lowdd.append(dict(r, pnl_dd_ratio=round(r["total_pnl_usd"] / dd, 2) if dd > 0 else 999.0))
     lowdd.sort(key=lambda r: (r["pnl_dd_ratio"], r["pnl_test"]), reverse=True)
     pnls = sorted(r["total_pnl_usd"] for r in reliable)
-    ts = b1[0]
+    ts = bg[0]
     if len(results) < len(combos):
         note += f" Zeitlimit erreicht: nur {len(results)} von {len(combos)} Kombinationen geschafft - Zeitraum verkürzen."
     return {
@@ -620,7 +633,7 @@ async def run_tm_tf_montecarlo(symbol, cfg, days, resolutions, exclude_top_n=1):
     if not tfs:
         return {"error": "Bitte mindestens einen Zeitrahmen für TMO 1 auswählen."}
     p = tm_params(cfg)
-    wp = dict(p, tf1=max(tfs, key=_tfs))
+    wp = dict(p, tf1=max(tfs, key=_tfs), tfc=max(tfs, key=_tfs))
     c1, err, note, _wd = await _load_1m(symbol, cfg, wp, days)
     if err:
         return {"error": err}
@@ -636,7 +649,7 @@ async def run_tm_tf_montecarlo(symbol, cfg, days, resolutions, exclude_top_n=1):
     rows, skipped = [], []
 
     def one(r):
-        pr = dict(p, tf1=r)
+        pr = dict(p, tf1=r, tfc=r)         # im Zeitrahmen-Test ist der Chart-Zeitrahmen = TMO 1
         b1, b2, b3 = _agg3(c1, pr)
         start_i = next((i for i, t in enumerate(b1[0]) if t >= window_start), len(b1[0]))
         if len(b1[4]) - start_i < 20 or len(b2[4]) < w + 5 or len(b3[4]) < w + 5:
