@@ -619,6 +619,11 @@ def default_config():
         "tm_ext1": os.getenv("TM_EXT1", "false"), "tm_ext2": os.getenv("TM_EXT2", "false"), "tm_first": os.getenv("TM_FIRST", "false"),
         "tm_stack": os.getenv("TM_STACK", "true"), "tm_max_entries": float(os.getenv("TM_MAX_ENTRIES", "5")), "tm_be_usd": float(os.getenv("TM_BE_USD", "0")), "tm_sl_usd": float(os.getenv("TM_SL_USD", "0")),
         "tm_direction": os.getenv("TM_DIRECTION", "both"), "tm_autostart": os.getenv("TM_AUTOSTART", "true"),
+        # ===== MF Winkel (entry_mode mf_winkel, siehe mf_winkel.py) =====
+        "mw_resolution": os.getenv("MW_RESOLUTION", "5m"), "mw_len": float(os.getenv("MW_LEN", "14")), "mw_scale": float(os.getenv("MW_SCALE", "1.2")), "mw_4h": os.getenv("MW_4H", "false"),
+        "mw_lookback": float(os.getenv("MW_LOOKBACK", "3")), "mw_factor": float(os.getenv("MW_FACTOR", "2.0")), "mw_smooth": float(os.getenv("MW_SMOOTH", "5")), "mw_deg": float(os.getenv("MW_DEG", "75")),
+        "mw_tp1_usd": float(os.getenv("MW_TP1_USD", "0")), "mw_tp1_pct": float(os.getenv("MW_TP1_PCT", "50")), "mw_be_plus_usd": float(os.getenv("MW_BE_PLUS_USD", "0")), "mw_sl_usd": float(os.getenv("MW_SL_USD", "0")),
+        "mw_direction": os.getenv("MW_DIRECTION", "both"), "mw_autostart": os.getenv("MW_AUTOSTART", "true"),
         # ===== Strong Recovery Zones (entry_mode recovery_zones) =====
         "rz_resolution": os.getenv("RZ_RESOLUTION", "5m"), "rz_zone_resolution": os.getenv("RZ_ZONE_RESOLUTION", "same"), "rz_zone_tp": os.getenv("RZ_ZONE_TP", "true"), "rz_autostart": os.getenv("RZ_AUTOSTART", "true"), "rz_sl_mode": os.getenv("RZ_SL_MODE", "usd"), "rz_sl_buf_pct": float(os.getenv("RZ_SL_BUF_PCT", "0.05")), "rz_tp1_pct": float(os.getenv("RZ_TP1_PCT", "50")), "rz_be_plus_usd": float(os.getenv("RZ_BE_PLUS_USD", "0.2")), "rz_alternate": os.getenv("RZ_ALTERNATE", "false"), "rz_sl_usd": float(os.getenv("RZ_SL_USD", "0")), "rz_tp_usd": float(os.getenv("RZ_TP_USD", "0")),
         "rz_side": os.getenv("RZ_SIDE", "both"),
@@ -1263,6 +1268,7 @@ _STRATEGY_STATE_RESETS = {
     "phenomenon": ("greenblock", "_ea_reset_state"),
     "ema_target": ("greenblock", "_ea_reset_state"),
     "tmo_scalper": ("greenblock", "_ea_reset_state"),
+    "mf_winkel": ("greenblock", "_ea_reset_state"),
     "block_ema": ("greenblock", "_ea_reset_state"),
     "pivot_reversal": ("pivot", "_pv_reset_state"),
     "lsob": ("lsob", "_lb_reset_state"),
@@ -2401,6 +2407,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <option value="phenomenon">PHENOMENON V1 (RSI-Divergenz + Level-Kreuzung; Wechsel BUY↔SELL oder nur Signal mit SL/TP)</option>
       <option value="ema_target">EMA Target (Kreuzung zweier wählbarer EMAs = Buy/Sell, optional TP1 mit SL auf Einstieg)</option>
       <option value="tmo_scalper">TMO Scalper (True Momentum Oscillator auf 3 Zeitrahmen: jedes BUY kauft, erstes SELL dreht, ab X $ SL auf Einstieg)</option>
+      <option value="mf_winkel">MF Winkel (Moneyflow-Winkel: Geldfluss-Steigung als Winkel, Wechsel Long/Short, Teilprofit TP1, SL auf Einstieg + Puffer)</option>
       <option value="recovery_zones">Strong Recovery Zones (Pivot-Zonen, Signal bei Sweep-Reclaim oder Rejection mit Score, ◆ bestätigte Holds; Gegensignal wechselt)</option>
       <option value="block_ema">Block EMA Staffel (EMA kreuzt grüne/gelbe Blocklinie, TP1–3 + End-TP bis zur nächsten grünen Zone, SL wandert mit)</option>
       <option value="mom_field">Momentum-Feld (BUY/SELL beim Nulldurchgang des Momentums, Hintergrund rot/grün, SL/TP, Teil-TPs)</option>
@@ -3149,6 +3156,21 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="tmo_scalper"><label>Ab $ Gewinn der Position: SL auf den Einstieg (0 = aus)</label><input type="number" step="0.1" min="0" id="tm_be_usd"></div>
   <div data-mode="tmo_scalper"><label>Richtung</label><select class="cfg" id="tm_direction"><option value="both">Long + Short</option><option value="long">Nur Long</option><option value="short">Nur Short</option></select></div>
   <div data-mode="tmo_scalper"><label>Nach Deploy/Neustart selbst starten</label><select class="cfg" id="tm_autostart"><option value="true">Ja</option><option value="false">Nein</option></select></div>
+  <div data-mode="mf_winkel" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🧭 <b>MF Winkel</b> (Moneyflow Winkel): Der <b>Geldfluss</b> (Volumen-gewichtet, wie im Wellenanker) wird als <b>Steigungswinkel</b> gemessen. <b>LONG</b>, wenn der Winkel über die Schwelle (z. B. +75°) kreuzt, <b>SHORT</b>, wenn er unter −Schwelle kreuzt, immer nur Wechsel Long ↔ Short, bei Kerzenschluss. <b>Handel:</b> das Signal eröffnet, das Gegensignal schließt und dreht. <b>TP1</b> = Teilprofit bei X $ Gewinn, danach <b>SL des Rests auf den Einstieg</b> (+ Puffer im Plus). Optional fester SL.</div>
+  <div data-mode="mf_winkel"><label>Zeitrahmen der Signale (Chart-Zeitrahmen)</label><select class="cfg" id="mw_resolution"><option value="1m">1 Minute</option><option value="2m">2 Minuten</option><option value="3m">3 Minuten</option><option value="4m">4 Minuten</option><option value="5m">5 Minuten</option><option value="6m">6 Minuten</option><option value="7m">7 Minuten</option><option value="8m">8 Minuten</option><option value="9m">9 Minuten</option><option value="10m">10 Minuten</option><option value="12m">12 Minuten</option><option value="15m">15 Minuten</option><option value="20m">20 Minuten</option><option value="30m">30 Minuten</option><option value="45m">45 Minuten</option><option value="1h">1 Stunde</option><option value="2h">2 Stunden</option><option value="3h">3 Stunden</option><option value="4h">4 Stunden</option></select></div>
+  <div data-mode="mf_winkel"><label>Geldfluss-Länge</label><input type="number" step="1" min="2" max="200" id="mw_len"></div>
+  <div data-mode="mf_winkel"><label>Geldfluss-Skalierung</label><input type="number" step="0.1" min="0.1" id="mw_scale"></div>
+  <div data-mode="mf_winkel"><label>Geldfluss vom 4h-Chart (der ganze Indikator wird auf 4h-Kerzen gerechnet, es zählt die zuletzt abgeschlossene 4h-Kerze)</label><select class="cfg" id="mw_4h"><option value="false">Nein (vom gewählten Zeitrahmen)</option><option value="true">Ja (4h)</option></select></div>
+  <div data-mode="mf_winkel"><label>Winkel über X Kerzen</label><input type="number" step="1" min="1" max="100" id="mw_lookback"></div>
+  <div data-mode="mf_winkel"><label>Winkel-Skalierung</label><input type="number" step="0.5" min="0.1" id="mw_factor"></div>
+  <div data-mode="mf_winkel"><label>Winkel-Glättung (1 = aus)</label><input type="number" step="1" min="1" max="100" id="mw_smooth"></div>
+  <div data-mode="mf_winkel"><label>Signal ab Winkel (Grad)</label><input type="number" step="2" min="1" max="89" id="mw_deg"></div>
+  <div data-mode="mf_winkel"><label>TP1 bei $ Gewinn der Position (0 = aus) - danach SL auf Einstieg</label><input type="number" step="0.1" min="0" id="mw_tp1_usd"></div>
+  <div data-mode="mf_winkel"><label>TP1 Teilverkauf % (100 = ganze Position, 50 = Hälfte, der Rest läuft mit SL auf Einstieg bis zum Gegensignal)</label><input type="number" step="1" min="1" max="100" id="mw_tp1_pct"></div>
+  <div data-mode="mf_winkel"><label>SL nach TP1: Aufschlag ins Plus in $ als Puffer (0 = SL genau auf den Einstieg; gerechnet wie TP1 $ auf die ganze Position, höchstens 90 % von TP1 $)</label><input type="number" step="0.01" min="0" id="mw_be_plus_usd"></div>
+  <div data-mode="mf_winkel"><label>Fester SL in $ (Verlust auf die ganze Position, gilt bis TP1; 0 = kein SL)</label><input type="number" step="0.01" min="0" id="mw_sl_usd"></div>
+  <div data-mode="mf_winkel"><label>Richtung</label><select class="cfg" id="mw_direction"><option value="both">Long + Short</option><option value="long">Nur Long</option><option value="short">Nur Short</option></select></div>
+  <div data-mode="mf_winkel"><label>Nach Deploy/Neustart selbst starten</label><select class="cfg" id="mw_autostart"><option value="true">Ja</option><option value="false">Nein</option></select></div>
   <div data-mode="phenomenon"><label>Zeitrahmen der Signale</label><select class="cfg" id="ph_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="3m">3 Minuten</option><option value="5m">5 Minuten</option><option value="15m">15 Minuten</option><option value="30m">30 Minuten</option><option value="1h">1 Stunde</option><option value="100m">100 Minuten</option><option value="110m">110 Minuten</option><option value="120m">120 Minuten</option><option value="130m">130 Minuten</option><option value="140m">140 Minuten</option><option value="150m">150 Minuten</option><option value="160m">160 Minuten</option><option value="170m">170 Minuten</option><option value="180m">180 Minuten</option><option value="190m">190 Minuten</option><option value="200m">200 Minuten</option><option value="210m">210 Minuten</option><option value="220m">220 Minuten</option><option value="230m">230 Minuten</option><option value="4h">4 Stunden</option><option value="custom">Eigene Minuten...</option></select>
     <input type="number" step="1" min="1" id="ph_resolution_custom_minutes" placeholder="z.B. 8 oder 24" style="display:none; margin-top:6px; width:140px;"></div>
   <div data-mode="phenomenon"><label>Ausstieg / Verhalten</label><select class="cfg" id="ph_exit"><option value="flip">Wechsel: Gegensignal dreht die Position (BUY↔SELL)</option><option value="signal">Nur Signal: Einstieg nur wenn flach, Ausstieg nur über SL/TP</option></select></div>
@@ -5407,6 +5429,94 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 </div>
 
 
+<div data-mode-section="mf_winkel" style="display:none;">
+<h2 class="section-title">🎲 MF Winkel Monte-Carlo (Werte frei variieren)</h2>
+<div class="panel-card">
+  <div style="font-size:13px; color:var(--text-dim); margin-bottom:12px;">
+    Hake an, <b>welche Werte</b> zufällig variiert werden sollen, und gib je einen Bereich an. Alles, was nicht angehakt ist, bleibt wie in den Einstellungen oben (Zeitrahmen, 4h-Geldfluss, Richtung, Margin, Hebel). Die aktuellen Einstellungen laufen immer als <b>Referenz</b> mit. Die Winkel-Schwelle wird in <b>2-Grad-Stufen</b> getestet (z. B. 60, 62, 64 … 84). TP1 $, SL-Puffer und fester SL dürfen 0 sein (= aus).
+    <b>Gegen Überanpassung:</b> die ersten 70 % sind „Training“, die letzten 30 % „Test“; „robust“ heißt: in Training UND Test im Plus. Achte auf eine <b>breite Hochebene</b> guter Werte, nicht auf einzelne Spitzen. Zeitlimit etwa 70 Sekunden.
+  </div>
+  <table style="margin-bottom:12px;">
+    <thead><tr><th>Variieren</th><th>Wert</th><th>von</th><th>bis</th></tr></thead>
+    <tbody>
+    <tr><td><input type="checkbox" id="mwmc-on-len" checked></td><td>Geldfluss-Länge</td>
+      <td><input type="number" step="any" id="mwmc-min-len" value="10" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-len" value="24" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="mwmc-on-scale"></td><td>Geldfluss-Skalierung</td>
+      <td><input type="number" step="any" id="mwmc-min-scale" value="0.8" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-scale" value="2.0" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="mwmc-on-lookback" checked></td><td>Winkel über X Kerzen</td>
+      <td><input type="number" step="any" id="mwmc-min-lookback" value="2" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-lookback" value="6" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="mwmc-on-factor"></td><td>Winkel-Skalierung</td>
+      <td><input type="number" step="any" id="mwmc-min-factor" value="1.0" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-factor" value="4.0" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="mwmc-on-smooth"></td><td>Winkel-Glättung</td>
+      <td><input type="number" step="any" id="mwmc-min-smooth" value="2" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-smooth" value="8" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="mwmc-on-deg" checked></td><td>Signal ab Winkel (Grad, 2°-Stufen)</td>
+      <td><input type="number" step="any" id="mwmc-min-deg" value="60" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-deg" value="84" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="mwmc-on-tp1_usd"></td><td>TP1 $ (0 = aus)</td>
+      <td><input type="number" step="any" id="mwmc-min-tp1_usd" value="0" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-tp1_usd" value="5" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="mwmc-on-tp1_pct"></td><td>TP1 Teilverkauf %</td>
+      <td><input type="number" step="any" id="mwmc-min-tp1_pct" value="30" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-tp1_pct" value="100" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="mwmc-on-be_plus"></td><td>SL-Puffer nach TP1 $ (0 = genau Einstieg)</td>
+      <td><input type="number" step="any" id="mwmc-min-be_plus" value="0" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-be_plus" value="2" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="mwmc-on-sl_usd"></td><td>Fester SL $ (0 = aus)</td>
+      <td><input type="number" step="any" id="mwmc-min-sl_usd" value="0" style="width:80px;"></td>
+      <td><input type="number" step="any" id="mwmc-max-sl_usd" value="5" style="width:80px;"></td></tr>
+
+    </tbody>
+  </table>
+  <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:12px;">
+    <div><label>Zeitraum (Tage)</label><input type="number" step="1" id="mwmc-days" value="30" style="width:90px;"></div>
+    <div><label>Durchläufe (max. 1000)</label><input type="number" step="50" min="1" max="1000" id="mwmc-runs" value="400" style="width:90px;"></div>
+    <div><label>Zufalls-Seed (leer = zufällig)</label><input type="number" step="1" id="mwmc-seed" style="width:110px;"></div>
+    <div><label>bis Seed (leer = nur einer, max. 20 Seeds)</label><input type="number" step="1" id="mwmc-seed-to" style="width:110px;"></div>
+    <div><label>Robustheits-Check: beste N ausschließen</label><input type="number" step="1" min="0" id="mwmc-exclude-top-n" value="1" style="width:90px;"></div>
+    <div><label>Max. Drawdown $ (0 = egal)</label><input type="number" step="1" min="0" id="mwmc-max-dd" value="0" style="width:90px;"></div>
+    <button id="btn-mw-mc" style="padding:12px 24px;">🎲 Monte-Carlo starten</button>
+  </div>
+  <div id="mwmc-status" style="color:var(--text-dim); font-size:13px;"></div>
+  <div id="mwmc-baseline" style="color:var(--text-dim); font-size:13px; margin-top:6px;"></div>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="mwmc-lowdd-title">🧯 Geringes Risiko (nur Gewinn-Kombinationen, sortiert nach PnL / Max-Drawdown)</h3>
+  <table id="mwmc-lowdd-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="mwmc-robust-title">🛡️ Robuste Kombinationen (Training UND Test im Plus, sortiert nach Test-PnL)</h3>
+  <table id="mwmc-robust-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="mwmc-top-title">📈 Die 30 besten Kombinationen (nach Gesamt-PnL)</h3>
+  <table id="mwmc-top-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="mwmc-worst-title">📉 Die 20 schlechtesten Werte (nach PnL, unabhängig von der Trade-Anzahl)</h3>
+  <table id="mwmc-worst-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+</div>
+</div>
+
+<div data-mode-section="mf_winkel" style="display:none;">
+<h2 class="section-title">🕒 MF Winkel Zeitrahmen-Test</h2>
+<div class="panel-card">
+  <div style="font-size:13px; color:var(--text-dim); margin-bottom:12px;">
+    Testet die <b>aktuellen Einstellungen</b> oben auf <b>jedem angehakten Zeitrahmen</b> und sortiert nach PnL. Alle Zeitrahmen handeln im <b>selben Zeitfenster</b>, gebildet aus 1m-Kerzen mit Volumen.
+  </div>
+  <div style="margin-bottom:12px;"><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="1m" checked style="width:auto;"> 1m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="2m" checked style="width:auto;"> 2m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="3m" checked style="width:auto;"> 3m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="4m" style="width:auto;"> 4m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="5m" checked style="width:auto;"> 5m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="6m" style="width:auto;"> 6m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="7m" style="width:auto;"> 7m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="8m" style="width:auto;"> 8m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="9m" style="width:auto;"> 9m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="10m" style="width:auto;"> 10m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="12m" style="width:auto;"> 12m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="15m" style="width:auto;"> 15m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="20m" style="width:auto;"> 20m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="30m" style="width:auto;"> 30m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="45m" style="width:auto;"> 45m</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="1h" style="width:auto;"> 1h</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="2h" style="width:auto;"> 2h</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="3h" style="width:auto;"> 3h</label><label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; font-size:13px;"><input type="checkbox" class="mwtf-on" value="4h" style="width:auto;"> 4h</label>
+    <div style="margin-top:6px;"><button type="button" id="mwtf-all" style="padding:4px 10px; font-size:12px;">alle</button> <button type="button" id="mwtf-none" style="padding:4px 10px; font-size:12px;">keine</button></div>
+  </div>
+  <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:12px;">
+    <div><label>Zeitraum (Tage)</label><input type="number" step="1" id="mwtf-days" value="30" style="width:90px;"></div>
+    <div><label>Robustheits-Check: beste N ausschließen</label><input type="number" step="1" min="0" id="mwtf-exclude-top-n" value="1" style="width:90px;"></div>
+    <button id="btn-mw-tf-mc" style="padding:12px 24px;">🕒 Zeiteinheiten testen</button>
+  </div>
+  <div id="mwtf-status" style="color:var(--text-dim); font-size:13px;"></div>
+  <table id="mwtf-table" style="display:none; margin-top:8px;">
+    <thead><tr><th class="sortable" data-key="minutes">Zeiteinheit ⇅</th><th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Test-Trades ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th><th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th><th class="sortable" data-key="robust">Robust ⇅</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+</div>
+
+
 <div data-mode-section="pivot_reversal" style="display:none;">
 <h2 class="section-title">🎲 Pivot Reversal Monte-Carlo (frei wählbare Werte)</h2>
 <div class="panel-card">
@@ -5826,6 +5936,8 @@ const BK_SEL = ['bk_exec', 'bk_trigger', 'bk_skip_past', 'bk_real_entry', 'bk_sl
 const PH_NUM = ['ph_rsi_len', 'ph_lvl_low', 'ph_lvl_high', 'ph_piv_left', 'ph_piv_right', 'ph_max_gap', 'ph_max_wait', 'ph_big_pt', 'ph_sl_usd', 'ph_tp_usd', 'ph_tp1_usd', 'ph_tp2_usd', 'ph_tp3_usd', 'ph_tp1_pct', 'ph_tp2_pct', 'ph_be_usd', 'ph_be_plus_usd'];
 const ET_NUM = ['et_fast', 'et_slow', 'et_tp1_usd', 'et_tp1_pct', 'et_be_plus_usd', 'et_sl_usd', 'et_cross_buf', 'et_exit_fast', 'et_exit_slow', 'et_pre_gap', 'et_pre_speed'];
 const ET_SEL = ['et_direction', 'et_autostart', 'et_signal', 'et_pre', 'et_exit'];
+const MW_NUM = ['mw_len', 'mw_scale', 'mw_lookback', 'mw_factor', 'mw_smooth', 'mw_deg', 'mw_tp1_usd', 'mw_tp1_pct', 'mw_be_plus_usd', 'mw_sl_usd'];
+const MW_SEL = ['mw_resolution', 'mw_4h', 'mw_direction', 'mw_autostart'];
 const TM_NUM = ['tm_len', 'tm_calc', 'tm_smooth', 'tm_ob', 'tm_os', 'tm_max_entries', 'tm_be_usd', 'tm_sl_usd'];
 const TM_SEL = ['tm_resolution', 'tm_chart_tf', 'tm_tf2', 'tm_tf3', 'tm_src', 'tm_ext1', 'tm_ext2', 'tm_first', 'tm_stack', 'tm_direction', 'tm_autostart'];
 const PH_SEL = ['ph_exit', 'ph_direction', 'ph_alternate', 'ph_autostart', 'ph_req_both', 'ph_tp_mode'];
@@ -8126,6 +8238,135 @@ document.getElementById('btn-tm-tf-mc').addEventListener('click', async () => {
   }
   if (sweepSymbol === currentSymbol) btn.disabled = false;
 });
+const MW_MC_PARAMS = [["len", "mw_len", "Geldfluss-Länge"], ["scale", "mw_scale", "Geldfluss-Skalierung"], ["lookback", "mw_lookback", "Winkel über X Kerzen"], ["factor", "mw_factor", "Winkel-Skalierung"], ["smooth", "mw_smooth", "Winkel-Glättung"], ["deg", "mw_deg", "Schwelle °"], ["tp1_usd", "mw_tp1_usd", "TP1 $"], ["tp1_pct", "mw_tp1_pct", "TP1 Teilverkauf %"], ["be_plus", "mw_be_plus_usd", "SL-Puffer $"], ["sl_usd", "mw_sl_usd", "Fester SL $"]];
+window.mwMcData = {lowdd: [], robust: [], top: [], worst: []};
+window.mwMcVaried = [];
+const mwMcHead = (withRatio) => MW_MC_PARAMS.filter(p => window.mwMcVaried.includes(p[1])).map(p => `<th class="sortable" data-key="${p[1]}">${p[2]} ⇅</th>`).join('')
+  + '<th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Trades Test ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th>'
+  + (withRatio ? '<th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th>' : '') + '<th></th>';
+const mwMcRowHtml = (r) => {
+  const vk = MW_MC_PARAMS.filter(p => window.mwMcVaried.includes(p[1])).map(p => p[1]);
+  const apply = {}; vk.forEach(k => { apply[k] = r[k]; });
+  return `<tr>${vk.map(k => `<td>${r[k]}</td>`).join('')}
+    <td>${r.trades}</td><td>${r.win_rate_pct}%</td>
+    <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
+    <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>
+    <td class="${r.pnl_train >= 0 ? 'green' : 'red'}">${r.pnl_train}</td>
+    <td class="${r.pnl_test >= 0 ? 'green' : 'red'}">${r.pnl_test}</td>
+    <td>${r.trades_test}</td><td>${r.max_drawdown_usd}</td>
+    ${r.pnl_dd_ratio !== undefined ? `<td>${r.pnl_dd_ratio}</td>` : ''}
+    ${applyBtn(apply)}
+  </tr>`;
+};
+const mwMcKinds = ['lowdd', 'robust', 'top', 'worst'];
+document.getElementById('btn-mw-mc').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-mw-mc');
+  const statusEl = document.getElementById('mwmc-status');
+  const baseEl = document.getElementById('mwmc-baseline');
+  const sweepSymbol = currentSymbol;
+  const vary = {};
+  MW_MC_PARAMS.forEach(p => {
+    if (document.getElementById(`mwmc-on-${p[0]}`).checked) {
+      vary[p[0]] = [parseFloat(document.getElementById(`mwmc-min-${p[0]}`).value), parseFloat(document.getElementById(`mwmc-max-${p[0]}`).value)];
+    }
+  });
+  if (!Object.keys(vary).length) { statusEl.innerText = '❌ Bitte mindestens einen Wert zum Variieren anhaken.'; return; }
+  const payload = {
+    strategy: 'mw', vary, days: parseInt(document.getElementById('mwmc-days').value) || 60,
+    runs: parseInt(document.getElementById('mwmc-runs').value) || 200,
+    seed: document.getElementById('mwmc-seed').value,
+    exclude_top_n: parseInt(document.getElementById('mwmc-exclude-top-n').value) || 0,
+    max_dd_usd: parseFloat(document.getElementById('mwmc-max-dd').value) || 0,
+    config: buildConfigPayload(),
+  };
+  btn.disabled = true;
+  mwMcKinds.forEach(k => { document.getElementById(`mwmc-${k}-table`).style.display = 'none'; document.getElementById(`mwmc-${k}-title`).style.display = 'none'; });
+  baseEl.innerText = '';
+  statusEl.innerText = `⏳ Lade Kerzen und teste die Zufalls-Kombinationen...`;
+  try {
+    const s1 = parseInt(payload.seed), s2 = parseInt(document.getElementById('mwmc-seed-to').value);
+    const seeds = (!isNaN(s1) && !isNaN(s2) && s2 > s1) ? Array.from({length: Math.min(s2 - s1 + 1, 20)}, (_, i) => s1 + i) : [payload.seed];
+    let data = null;
+    for (let si = 0; si < seeds.length; si++) {
+      if (seeds.length > 1) statusEl.innerText = `⏳ Seed ${seeds[si]} (${si + 1} von ${seeds.length})...`;
+      const res = await fetch(`/api/gb_mc?symbol=${sweepSymbol}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...payload, seed: seeds[si]})});
+      const d = await res.json();
+      if (sweepSymbol !== currentSymbol) return;
+      if (d.error) { data = d; break; }
+      data = si === 0 ? d : wdMergeMc(data, d);
+    }
+    if (seeds.length > 1 && data && !data.error) data.note = `Seeds ${seeds[0]} bis ${seeds[seeds.length - 1]} zusammengeführt (Listen = die besten über alle Seeds, doppelte Kombinationen entfernt). ` + (data.note || '');
+    if (data.error) {
+      statusEl.innerText = `❌ ${data.error}`;
+    } else {
+      statusEl.innerText = `${data.combos_tested} von ${data.combos_requested} Kombinationen getestet auf ${data.candles_processed} Kerzen (${data.actual_days_covered} Tage geladen, getestet wird das Fenster der letzten ${data.usable_days} Tage - der Rest ist Einlaufzeit; ${data.resolution}, Ausstieg ${data.exit_mode}) - ${data.profitable_pct}% der Kombinationen (mit mind. ${data.min_reliable_trades} Trades) im Plus, Median ${data.median_pnl_usd} $. Test = letzte ${data.test_fraction_pct}% des Zeitraums. ${data.note ? data.note + ' ' : ''}Robust (Training UND Test im Plus): ${data.robust_count}. Gewinn-Kombinationen${data.max_dd_limit > 0 ? ' mit Max-DD ≤ ' + data.max_dd_limit + ' $' : ''}: ${data.lowdd_count}.`;
+      const b = data.baseline;
+      baseEl.innerText = `Referenz (aktuelle Einstellungen): ${b.trades} Trades, PnL ${b.total_pnl_usd} $ (Training ${b.pnl_train} / Test ${b.pnl_test}), Max DD ${b.max_drawdown_usd} $`;
+      window.mwMcVaried = data.varied || [];
+      window.mwMcData = {lowdd: data.lowdd_results || [], robust: data.robust_results || [], top: data.results || [], worst: data.worst_results || []};
+      mwMcKinds.forEach(k => {
+        document.querySelector(`#mwmc-${k}-table thead`).innerHTML = `<tr>${mwMcHead(k === 'lowdd')}</tr>`;
+        makeSortableTable(`mwmc-${k}-table`, () => window.mwMcData[k], mwMcRowHtml)();
+        if (window.mwMcData[k].length) {
+          document.getElementById(`mwmc-${k}-table`).style.display = '';
+          document.getElementById(`mwmc-${k}-title`).style.display = '';
+        }
+      });
+    }
+  } catch (e) {
+    if (sweepSymbol !== currentSymbol) return;
+    statusEl.innerText = `❌ Fehler: ${e}`;
+  }
+  if (sweepSymbol === currentSymbol) btn.disabled = false;
+});
+
+const mwTfRowHtml = (r) => `<tr${r.current ? ' style="outline:1px solid #1fcf6e;"' : ''}>
+    <td>${r.resolution}${r.current ? ' (aktuell)' : ''}</td><td>${r.trades}</td><td>${r.win_rate_pct}%</td>
+    <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
+    <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>
+    <td class="${r.pnl_train >= 0 ? 'green' : 'red'}">${r.pnl_train}</td>
+    <td class="${r.pnl_test >= 0 ? 'green' : 'red'}">${r.pnl_test}</td>
+    <td>${r.trades_test}</td><td>${r.max_drawdown_usd}</td><td>${r.pnl_dd_ratio === null || r.pnl_dd_ratio === undefined ? '-' : r.pnl_dd_ratio}</td>
+    <td>${r.robust ? '✅' : '–'}</td>
+    ${applyBtn({mw_resolution: r.resolution})}
+  </tr>`;
+window.mwTfData = [];
+const mwTfRender = makeSortableTable('mwtf-table', () => window.mwTfData, mwTfRowHtml);
+document.getElementById('mwtf-all').addEventListener('click', () => document.querySelectorAll('.mwtf-on').forEach(e => { e.checked = true; }));
+document.getElementById('mwtf-none').addEventListener('click', () => document.querySelectorAll('.mwtf-on').forEach(e => { e.checked = false; }));
+document.getElementById('btn-mw-tf-mc').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-mw-tf-mc');
+  const statusEl = document.getElementById('mwtf-status');
+  const tableEl = document.getElementById('mwtf-table');
+  const sweepSymbol = currentSymbol;
+  const resolutions = Array.from(document.querySelectorAll('.mwtf-on')).filter(e => e.checked).map(e => e.value);
+  if (!resolutions.length) { statusEl.innerText = '❌ Bitte mindestens eine Zeiteinheit anhaken.'; return; }
+  const payload = {
+    strategy: 'mw', mode: 'tf', resolutions, days: parseInt(document.getElementById('mwtf-days').value) || 30,
+    exclude_top_n: parseInt(document.getElementById('mwtf-exclude-top-n').value) || 0,
+    config: buildConfigPayload(),
+  };
+  btn.disabled = true;
+  tableEl.style.display = 'none';
+  statusEl.innerText = `⏳ Lade 1m-Kerzen und teste ${resolutions.length} Zeiteinheiten...`;
+  try {
+    const res = await fetch(`/api/gb_mc?symbol=${sweepSymbol}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    const d = await res.json();
+    if (sweepSymbol !== currentSymbol) return;
+    if (d.error) {
+      statusEl.innerText = `❌ ${d.error}`;
+    } else {
+      statusEl.innerText = `${d.tested} von ${d.requested} Zeiteinheiten getestet (${d.days_loaded} Tage geladen, getestet wird das Fenster der letzten ${d.window_days} Tage - der Rest ist Einlaufzeit; Test = letzte ${d.test_fraction_pct}%, ${d.robust_count} robust). ${d.note || ''}`;
+      window.mwTfData = d.results || [];
+      mwTfRender();
+      if (window.mwTfData.length) tableEl.style.display = '';
+    }
+  } catch (e) {
+    if (sweepSymbol !== currentSymbol) return;
+    statusEl.innerText = `❌ Fehler: ${e}`;
+  }
+  if (sweepSymbol === currentSymbol) btn.disabled = false;
+});
 
 const PV_MC_PARAMS = [["left", "pv_left", "Pivot links"], ["right", "pv_right", "Pivot rechts"], ["buffer", "pv_buffer_pct", "Puffer %"], ["be_usd", "pv_be_trigger_usd", "Break-Even ab $"], ["sl_usd", "pv_sl_usd", "Stop-Loss $"], ["tp_usd", "pv_tp_usd", "Take-Profit $"], ["tp1_usd", "pv_tp1_usd", "TP1 $"], ["tp2_usd", "pv_tp2_usd", "TP2 $"], ["tp3_usd", "pv_tp3_usd", "TP3 $"], ["tp1_pct", "pv_tp1_pct", "TP1 %"], ["tp2_pct", "pv_tp2_pct", "TP2 %"]];
 window.pvMcData = {lowdd: [], robust: [], top: [], worst: []};
@@ -9110,6 +9351,8 @@ async function refresh() {
     ET_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
     TM_NUM.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id]; });
     TM_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
+    MW_NUM.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id]; });
+    MW_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
     PH_NUM.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id]; });
     PH_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
     setResolutionField('bk_resolution', data.config.bk_resolution || '5m');
@@ -9778,6 +10021,8 @@ function buildConfigPayload() {
     ...Object.fromEntries(ET_SEL.map(id => [id, document.getElementById(id).value])),
     ...Object.fromEntries(TM_NUM.map(id => [id, parseFloat(document.getElementById(id).value) || 0])),
     ...Object.fromEntries(TM_SEL.map(id => [id, document.getElementById(id).value])),
+    ...Object.fromEntries(MW_NUM.map(id => [id, parseFloat(document.getElementById(id).value) || 0])),
+    ...Object.fromEntries(MW_SEL.map(id => [id, document.getElementById(id).value])),
     ...Object.fromEntries(PH_NUM.map(id => [id, parseFloat(document.getElementById(id).value) || 0])),
     ...Object.fromEntries(PH_SEL.map(id => [id, document.getElementById(id).value])),
     bk_resolution: getResolutionField('bk_resolution'),
@@ -10404,7 +10649,8 @@ async def handle_config_update(request):
                 "er_tp1_close_pct", "er_tp2_close_pct", "er_sl_to_breakeven_on_tp1", "er_sl_to_tp1_on_tp2", "er_sl_cooldown_seconds",
                 "dv_resolution", "dv_sens", "dv_direction_mode", "dv_exit_mode", "dv_sl_usd", "dv_tp_usd", "dv_trail_usd", "dv_invert", "zl_resolution", "zl_length", "zl_mult", "zl_entry_mode", "zl_direction_mode", "zl_adx_min", "zl_adx_len", "zl_adx_directional", "zl_be_usd", "zl_trail_usd", "zl_trail_start_usd", "zl_ema_on", "zl_ema_len", "zl_ema_tf", "zl_invert", "zl_wf_on", "zl_wf_zone", "zl_wf_bars", "zl_exit_mode",
                 "zl_flip_on_exit", "zl_sl_mode", "zl_sl_trail", "zl_sl_usd", "zl_tp1_usd", "zl_tp1_pct", "zl_tp2_usd", "zl_tp2_pct",
-                "dv_sl_cooldown_seconds", "gb_real_entry", "gb_sl_fill", "ea_instant", "ea_alternate", "ea_heikin", "bk_resolution", "et_resolution", "et_direction", "et_autostart", "et_signal", "et_fast", "et_slow", "et_tp1_usd", "et_tp1_pct", "et_be_plus_usd", "et_sl_usd", "tm_resolution", "tm_tf2", "tm_tf3", "tm_len", "tm_calc", "tm_smooth", "tm_ob", "tm_os", "tm_src", "tm_ext1", "tm_ext2", "tm_first", "tm_stack", "tm_max_entries", "tm_be_usd", "tm_sl_usd", "tm_chart_tf", "tm_direction", "tm_autostart", "et_cross_buf", "et_exit", "et_exit_fast", "et_exit_slow", "et_pre", "et_pre_gap", "et_pre_speed", "ph_resolution", "ph_exit", "ph_direction", "ph_alternate", "ph_autostart", "ph_rsi_len", "ph_lvl_low", "ph_lvl_high", "ph_req_both", "ph_piv_left", "ph_piv_right", "ph_max_gap", "ph_max_wait", "ph_big_pt", "ph_sl_usd", "ph_tp_mode", "ph_tp_usd", "ph_tp1_usd", "ph_tp2_usd", "ph_tp3_usd", "ph_tp1_pct", "ph_tp2_pct", "ph_be_usd", "ph_be_plus_usd", "bk_level", "bk_sl0_on", "bk_trigger", "bk_skip_past", "bk_real_entry", "bk_sl_fill", "bk_invert", "bk_exec", "bk_be_min", "bk_sl_usd", "bk_inv_sl_mult", "bk_be_plus_usd", "bk_nt_ny", "bk_nt_asia", "bk_nt_aus", "bk_nt_lon", "bk_nt_before", "bk_nt_after", "bk_ema_len", "bk_tp1_pct", "bk_tp2_pct", "bk_tp3_pct", "bk_instant", "bk_only_flip", "bk_fine_shift", "bk_width_g", "bk_width_y", "bk_hit_mode", "bk_autostart", "rz_resolution", "rz_sl_mode", "rz_sl_buf_pct", "rz_autostart", "rz_trade_recl", "rz_trade_rej", "rz_strong_min", "rz_trade_hold", "rz_zone_resolution", "rz_zone_tp", "rz_tp1_pct", "rz_be_plus_usd", "rz_sl_usd", "rz_tp_usd", "rz_left", "rz_right", "rz_min_vol", "rz_vol_hi_len", "rz_height_atr", "rz_min_h", "rz_max_h", "rz_atr_len", "rz_max_zones", "rz_max_life", "rz_merge_atr", "rz_break_tol", "rz_rec_atr", "rz_test_win", "rz_sweep_atr", "rz_wick_min", "rz_rsi_len", "rz_rsi_win", "rz_rsi_os", "rz_rsi_ob", "rz_w_vol", "rz_w_dep", "rz_w_def", "rz_w_swp", "rz_sweep_norm", "rz_decay_bars", "rz_decay_floor", "rz_sig_min", "rz_sig_zone_min", "rz_vol_len", "rz_depth_ref", "rz_disp_ref", "rz_vol_ref", "rz_tw_depth", "rz_tw_wick", "rz_tw_vol", "rz_tw_base", "rz_tw_disp", "rz_tw_speed", "rz_alternate", "rz_side", "rz_height_mode", "rz_flip", "rz_reclaim", "rz_rsi_on", "rz_decay_on", "hk_resolution", "hk_ema_len", "hk_lookback", "hk_factor", "hk_entry_deg", "hk_sl_usd", "hk_alternate", "hk_be_half", "hk_mid_band_pct", "hk_sl_mode", "hk_sl_buf_pct", "hk_tp1_pct", "hk_cloud_look", "hk_length", "hk_rsi_len", "hk_rsi_hi", "hk_rsi_lo", "hk_rsi_look", "hk_wa_lvl", "hk_wa_look", "hk_n1", "hk_n2", "hk_sig", "hk_wscale", "hk_tp_band", "hk_cloud_on", "hk_dev_type", "hk_ls", "hk_beyond3", "hk_rsi_on", "hk_wave_on", "hk_wa_mode", "hk_wsrc", "ea_always_in", "ea_tp_mode", "ea_tp1_usd", "ea_tp2_usd", "ea_tp3_usd", "ea_tp1_pct", "ea_tp2_pct", "ea_be_trigger_usd", "ea_be_plus_usd", "ea_be_deg", "ea_be_after_tp1", "ea_sl_to_tp1_on_tp2", "ea_resolution", "ea_ema_len", "ea_lookback", "ea_factor", "ea_entry_deg", "ea_exit_deg", "ea_atr_len", "ea_exit_mode", "ea_direction", "ea_invert", "ea_sl_usd", "ea_tp_usd", "gg_direction", "gg_level", "gg_fine_shift", "gg_width", "gg_max_entries", "gg_min_profit_usd", "gg_sl_usd", "gg_resolution", "gb_resolution", "gb_level", "gb_invert", "gb_wf_on", "gb_wf_tf", "gb_wf_line", "gb_wf_n1", "gb_wf_n2", "gb_wf_sig", "gb_wf_scale", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_always_in", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
+                "dv_sl_cooldown_seconds", "gb_real_entry", "gb_sl_fill", "ea_instant", "ea_alternate", "ea_heikin", "bk_resolution", "et_resolution", "et_direction", "et_autostart", "et_signal", "et_fast", "et_slow", "et_tp1_usd", "et_tp1_pct", "et_be_plus_usd", "et_sl_usd", "tm_resolution", "tm_tf2", "tm_tf3", "tm_len", "tm_calc", "tm_smooth", "tm_ob", "tm_os", "tm_src", "tm_ext1", "tm_ext2", "tm_first", "tm_stack", "tm_max_entries", "tm_be_usd", "tm_sl_usd", "tm_chart_tf",
+                "mw_resolution", "mw_len", "mw_scale", "mw_4h", "mw_lookback", "mw_factor", "mw_smooth", "mw_deg", "mw_tp1_usd", "mw_tp1_pct", "mw_be_plus_usd", "mw_sl_usd", "mw_direction", "mw_autostart", "tm_direction", "tm_autostart", "et_cross_buf", "et_exit", "et_exit_fast", "et_exit_slow", "et_pre", "et_pre_gap", "et_pre_speed", "ph_resolution", "ph_exit", "ph_direction", "ph_alternate", "ph_autostart", "ph_rsi_len", "ph_lvl_low", "ph_lvl_high", "ph_req_both", "ph_piv_left", "ph_piv_right", "ph_max_gap", "ph_max_wait", "ph_big_pt", "ph_sl_usd", "ph_tp_mode", "ph_tp_usd", "ph_tp1_usd", "ph_tp2_usd", "ph_tp3_usd", "ph_tp1_pct", "ph_tp2_pct", "ph_be_usd", "ph_be_plus_usd", "bk_level", "bk_sl0_on", "bk_trigger", "bk_skip_past", "bk_real_entry", "bk_sl_fill", "bk_invert", "bk_exec", "bk_be_min", "bk_sl_usd", "bk_inv_sl_mult", "bk_be_plus_usd", "bk_nt_ny", "bk_nt_asia", "bk_nt_aus", "bk_nt_lon", "bk_nt_before", "bk_nt_after", "bk_ema_len", "bk_tp1_pct", "bk_tp2_pct", "bk_tp3_pct", "bk_instant", "bk_only_flip", "bk_fine_shift", "bk_width_g", "bk_width_y", "bk_hit_mode", "bk_autostart", "rz_resolution", "rz_sl_mode", "rz_sl_buf_pct", "rz_autostart", "rz_trade_recl", "rz_trade_rej", "rz_strong_min", "rz_trade_hold", "rz_zone_resolution", "rz_zone_tp", "rz_tp1_pct", "rz_be_plus_usd", "rz_sl_usd", "rz_tp_usd", "rz_left", "rz_right", "rz_min_vol", "rz_vol_hi_len", "rz_height_atr", "rz_min_h", "rz_max_h", "rz_atr_len", "rz_max_zones", "rz_max_life", "rz_merge_atr", "rz_break_tol", "rz_rec_atr", "rz_test_win", "rz_sweep_atr", "rz_wick_min", "rz_rsi_len", "rz_rsi_win", "rz_rsi_os", "rz_rsi_ob", "rz_w_vol", "rz_w_dep", "rz_w_def", "rz_w_swp", "rz_sweep_norm", "rz_decay_bars", "rz_decay_floor", "rz_sig_min", "rz_sig_zone_min", "rz_vol_len", "rz_depth_ref", "rz_disp_ref", "rz_vol_ref", "rz_tw_depth", "rz_tw_wick", "rz_tw_vol", "rz_tw_base", "rz_tw_disp", "rz_tw_speed", "rz_alternate", "rz_side", "rz_height_mode", "rz_flip", "rz_reclaim", "rz_rsi_on", "rz_decay_on", "hk_resolution", "hk_ema_len", "hk_lookback", "hk_factor", "hk_entry_deg", "hk_sl_usd", "hk_alternate", "hk_be_half", "hk_mid_band_pct", "hk_sl_mode", "hk_sl_buf_pct", "hk_tp1_pct", "hk_cloud_look", "hk_length", "hk_rsi_len", "hk_rsi_hi", "hk_rsi_lo", "hk_rsi_look", "hk_wa_lvl", "hk_wa_look", "hk_n1", "hk_n2", "hk_sig", "hk_wscale", "hk_tp_band", "hk_cloud_on", "hk_dev_type", "hk_ls", "hk_beyond3", "hk_rsi_on", "hk_wave_on", "hk_wa_mode", "hk_wsrc", "ea_always_in", "ea_tp_mode", "ea_tp1_usd", "ea_tp2_usd", "ea_tp3_usd", "ea_tp1_pct", "ea_tp2_pct", "ea_be_trigger_usd", "ea_be_plus_usd", "ea_be_deg", "ea_be_after_tp1", "ea_sl_to_tp1_on_tp2", "ea_resolution", "ea_ema_len", "ea_lookback", "ea_factor", "ea_entry_deg", "ea_exit_deg", "ea_atr_len", "ea_exit_mode", "ea_direction", "ea_invert", "ea_sl_usd", "ea_tp_usd", "gg_direction", "gg_level", "gg_fine_shift", "gg_width", "gg_max_entries", "gg_min_profit_usd", "gg_sl_usd", "gg_resolution", "gb_resolution", "gb_level", "gb_invert", "gb_wf_on", "gb_wf_tf", "gb_wf_line", "gb_wf_n1", "gb_wf_n2", "gb_wf_sig", "gb_wf_scale", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_always_in", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
                 "vc_resolution","vc_ema_len","vc_source","vc_anchor","vc_band_mult","vc_band_volume","vc_direction_mode","vc_sl_buffer_pct","vc_be_pct","vc_tp_mode","vc_tp_usd","vc_wa_tf","vc_wa_src","vc_wa_n1","vc_wa_n2","vc_wa_sig_len","vc_wa_wave_scale","vc_wa_zone","vc_tp1_on","vc_tp1_rr","vc_tp1_pct","vc_adx_min","vc_adx_len","vc_adx_directional","vc_cross_min_pct","vc_cross_confirm","rlm_resolution","rlm_swing_len","rlm_level_tol","rlm_min_touches","rlm_half_life","rlm_levels_per_side","rlm_min_score","rlm_reject_clv","rlm_cooldown","rlm_sl_usd","rlm_tp_usd","rlm_atr_len","rlm_tp1_r","rlm_tp2_r","rlm_tp3_r","rlm_tp1_close_pct","rlm_tp2_close_pct","rlm_direction_mode","rlm_candle_type","rlm_trend_filter","rlm_trend_tf","rlm_trend_mode","rlm_trend_ilen","rlm_trend_slen","rlm_sl_mode","rlm_be_after_tp1","rlm_reverse",
                 "tfl_resolution", "tfl_trend_tf", "tfl_trend_mode", "tfl_trend_ilen", "tfl_trend_slen", "tfl_direction_mode", "tfl_tp_usd", "tfl_sl_usd", "tfl_max_entries", "tfl_flip_mode",
                 "pm_resolution", "pm_len", "pm_long", "pm_short", "pm_direction_mode", "pm_sl_usd", "pm_tp_usd", "pm_trail_usd", "pm_sl_cooldown_seconds",
@@ -10542,6 +10788,7 @@ async def handle_wa_live_chart(request):
     is_ph = cfg.get("entry_mode") == "phenomenon"
     is_et = cfg.get("entry_mode") == "ema_target"
     is_tm = cfg.get("entry_mode") == "tmo_scalper"
+    is_mw = cfg.get("entry_mode") == "mf_winkel"
     is_bk = cfg.get("entry_mode") == "block_ema"
     is_pv = cfg.get("entry_mode") == "pivot_reversal"
     is_lb = cfg.get("entry_mode") == "lsob"
@@ -10552,9 +10799,9 @@ async def handle_wa_live_chart(request):
     is_sa = cfg.get("entry_mode") == "sar_ema"
     tf = request.query.get("tf", "")
     SUBMIN = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "45s": 45}
-    _tm_tf_ok = is_tm and tf in ("1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "12m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h")
+    _tm_tf_ok = (is_tm or is_mw) and tf in ("1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "12m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h")
     if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN and not _tm_tf_ok:
-        tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("rz_resolution", "5m") if is_rz else cfg.get("ph_resolution", "5m") if is_ph else cfg.get("et_resolution", "5m") if is_et else cfg.get("tm_resolution", "1m") if is_tm else cfg.get("bk_resolution", "5m") if is_bk else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
+        tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("rz_resolution", "5m") if is_rz else cfg.get("ph_resolution", "5m") if is_ph else cfg.get("et_resolution", "5m") if is_et else cfg.get("tm_resolution", "1m") if is_tm else cfg.get("mw_resolution", "5m") if is_mw else cfg.get("bk_resolution", "5m") if is_bk else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
         if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)) and not (is_et and re.match(r"^\d{2,4}s$", str(tf)) and int(str(tf)[:-1]) >= 60 and int(str(tf)[:-1]) % 30 == 0):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
             tf = "5m"
     if is_et and re.match(r"^\d{2,4}s$", str(tf)) and tf not in SUBMIN:       # halbe Minuten (90s, 150s ...) aus 1s-Kerzen von Binance
@@ -10574,7 +10821,7 @@ async def handle_wa_live_chart(request):
         if not data:
             return web.json_response({"ok": False, "reason": f"sammelt noch Sekunden-Kerzen für {tf} … (der Puffer füllt sich nach dem Start; Bot einmal aktiv starten)"})
     else:
-        data = await fetch_candles_binance_multi(symbol, "1m" if is_tm else tf, count_back=1000, market_type=cfg.get("binance_market_type", "spot"))
+        data = await fetch_candles_binance_multi(symbol, "1m" if (is_tm or is_mw) else tf, count_back=1000, market_type=cfg.get("binance_market_type", "spot"))
     if not data:
         return web.json_response({"ok": False, "reason": "lädt noch … (keine Kerzen erhalten)"})
     ts, o, h, l, c = data
@@ -10591,6 +10838,11 @@ async def handle_wa_live_chart(request):
         payload = await et_chart_payload(symbol, cfg, tf)
         if payload is None:
             return web.json_response({"ok": False, "reason": "lädt noch … (Kerzen fehlen)"})
+    elif is_mw:
+        from mf_winkel import mw_chart_payload
+        payload = await mw_chart_payload(symbol, cfg, tf)
+        if payload is None:
+            return web.json_response({"ok": False, "reason": "lädt noch … (Kerzen mit Volumen fehlen)"})
     elif is_tm:
         from tmo_scalper import tm_chart_payload
         payload = await tm_chart_payload(symbol, cfg, tf)
@@ -10680,8 +10932,8 @@ async def handle_wa_live_chart(request):
         sl_usd = float(cfg.get("wa_sl_usd", 5.0))
         d = (sl_usd / size) if size else 0
         pos = {"dir": st["position"], "avg": avg, "size": size, "pnl": ((st.get("last_price") or avg) - avg) * size * (1 if st["position"] == "long" else -1),
-               "sl": ((avg - d) if st["position"] == "long" else (avg + d)) if is_wa else (st.get("gb_sl_price") if is_gb else st.get("rlm_sl") if is_rlm else st.get("vc_sl") if is_vc else st.get("wd_sl_price") if is_wd else st.get("mf_sl_price") if is_mf else st.get("pv_sl_price") if is_pv else st.get("ar_sl_price") if is_ar else st.get("lb_sl_price") if is_lb else st.get("ea_sl_price") if (is_ea or is_hk or is_rz or is_bk or is_ph or is_et or is_tm) else None),
-               "tps": (list((st.get("gb_tps") or [])[int(st.get("gb_tp_done") or 0):]) or ([st["gb_tp_price"]] if st.get("gb_tp_price") else [])) if is_gb else (st.get("rlm_tps") or []) if is_rlm else ((list((st.get("wd_tps") or [])[int(st.get("wd_tp_done") or 0):]) or ([st["wd_tp_price"]] if st.get("wd_tp_price") else [])) if is_wd else (list((st.get("mf_tps") or [])[int(st.get("mf_tp_done") or 0):]) or ([st["mf_tp_price"]] if st.get("mf_tp_price") else [])) if is_mf else ((list((st.get("pv_tps") or [])[int(st.get("pv_tp_done") or 0):]) or ([st["pv_tp_price"]] if st.get("pv_tp_price") else [])) if is_pv else ((list((st.get("ar_tps") or [])[int(st.get("ar_tp_done") or 0):]) or ([st["ar_tp_price"]] if st.get("ar_tp_price") else [])) if is_ar else ([st["lb_tp_price"]] if (is_lb and st.get("lb_tp_price")) else (list((st.get("ea_tps") or [])[int(st.get("ea_tp_done") or 0):]) or ([st["ea_tp_price"]] if st.get("ea_tp_price") else [])) if (is_ea or is_hk or is_rz or is_bk or is_ph or is_et or is_tm) else []))))}
+               "sl": ((avg - d) if st["position"] == "long" else (avg + d)) if is_wa else (st.get("gb_sl_price") if is_gb else st.get("rlm_sl") if is_rlm else st.get("vc_sl") if is_vc else st.get("wd_sl_price") if is_wd else st.get("mf_sl_price") if is_mf else st.get("pv_sl_price") if is_pv else st.get("ar_sl_price") if is_ar else st.get("lb_sl_price") if is_lb else st.get("ea_sl_price") if (is_ea or is_hk or is_rz or is_bk or is_ph or is_et or is_tm or is_mw) else None),
+               "tps": (list((st.get("gb_tps") or [])[int(st.get("gb_tp_done") or 0):]) or ([st["gb_tp_price"]] if st.get("gb_tp_price") else [])) if is_gb else (st.get("rlm_tps") or []) if is_rlm else ((list((st.get("wd_tps") or [])[int(st.get("wd_tp_done") or 0):]) or ([st["wd_tp_price"]] if st.get("wd_tp_price") else [])) if is_wd else (list((st.get("mf_tps") or [])[int(st.get("mf_tp_done") or 0):]) or ([st["mf_tp_price"]] if st.get("mf_tp_price") else [])) if is_mf else ((list((st.get("pv_tps") or [])[int(st.get("pv_tp_done") or 0):]) or ([st["pv_tp_price"]] if st.get("pv_tp_price") else [])) if is_pv else ((list((st.get("ar_tps") or [])[int(st.get("ar_tp_done") or 0):]) or ([st["ar_tp_price"]] if st.get("ar_tp_price") else [])) if is_ar else ([st["lb_tp_price"]] if (is_lb and st.get("lb_tp_price")) else (list((st.get("ea_tps") or [])[int(st.get("ea_tp_done") or 0):]) or ([st["ea_tp_price"]] if st.get("ea_tp_price") else [])) if (is_ea or is_hk or is_rz or is_bk or is_ph or is_et or is_tm or is_mw) else []))))}
     gv = st.get("gc_view") if cfg.get("entry_mode") == "grid_classic" else None
     grid = {"levels": gv["levels"], "orders": gv["orders"], "lots": gv["lots"]} if gv else None
     structure = []
@@ -10852,6 +11104,9 @@ async def handle_backtest(request):
         elif entry_mode == "ema_target":
             from ema_target import run_et_backtest
             _bt_job = run_et_backtest(symbol, cfg, days, exclude_top_n)
+        elif entry_mode == "mf_winkel":
+            from mf_winkel import run_mw_backtest
+            _bt_job = run_mw_backtest(symbol, cfg, days, exclude_top_n)
         elif entry_mode == "tmo_scalper":
             from tmo_scalper import run_tm_backtest
             _bt_job = run_tm_backtest(symbol, cfg, days, exclude_top_n)
@@ -11341,6 +11596,19 @@ async def handle_gb_montecarlo(request):
             return web.json_response({"error": "PHENOMENON-Test abgebrochen (Zeitlimit) - weniger Durchläufe, kürzeren Zeitraum oder weniger Zeiteinheiten wählen."}, status=504)
         except Exception as e:
             debug_log(f"⚠️ [{symbol}] PHENOMENON-Monte-Carlo fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
+            return web.json_response({"error": f"Monte-Carlo fehlgeschlagen: {e}"}, status=500)
+        return web.json_response(result)
+    if body.get("strategy") == "mw":   # MF Winkel: Monte-Carlo der Werte bzw. der Zeitrahmen
+        from mf_winkel import run_mw_montecarlo, run_mw_tf_montecarlo
+        try:
+            if body.get("mode") == "tf":
+                result = await asyncio.wait_for(run_mw_tf_montecarlo(symbol, cfg, days, [str(x) for x in (body.get("resolutions") or [])], exclude_top_n), timeout=BACKTEST_TIMEOUT_SECONDS)
+            else:
+                result = await asyncio.wait_for(run_mw_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n, seed, max_dd_usd), timeout=BACKTEST_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            return web.json_response({"error": "MF-Winkel-Test abgebrochen (Zeitlimit) - weniger Durchläufe, kürzeren Zeitraum oder weniger Zeitrahmen wählen."}, status=504)
+        except Exception as e:
+            debug_log(f"⚠️ [{symbol}] MF-Winkel-Monte-Carlo fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
             return web.json_response({"error": f"Monte-Carlo fehlgeschlagen: {e}"}, status=500)
         return web.json_response(result)
     if body.get("strategy") == "tm":   # TMO Scalper: Monte-Carlo der Werte bzw. der TMO-1-Zeitrahmen
