@@ -613,7 +613,7 @@ def default_config():
         "et_resolution": os.getenv("ET_RESOLUTION", "5m"), "et_direction": os.getenv("ET_DIRECTION", "both"), "et_autostart": os.getenv("ET_AUTOSTART", "true"), "et_signal": os.getenv("ET_SIGNAL", "close"), "et_be_plus_usd": float(os.getenv("ET_BE_PLUS_USD", "0")), "et_cross_buf": float(os.getenv("ET_CROSS_BUF", "0")), "et_sl_usd": float(os.getenv("ET_SL_USD", "0")), "et_exit": os.getenv("ET_EXIT", "off"), "et_exit_fast": float(os.getenv("ET_EXIT_FAST", "7")), "et_exit_slow": float(os.getenv("ET_EXIT_SLOW", "13")), "et_pre": os.getenv("ET_PRE", "off"), "et_pre_gap": float(os.getenv("ET_PRE_GAP", "0.05")), "et_pre_speed": float(os.getenv("ET_PRE_SPEED", "0.01")),
         "et_fast": float(os.getenv("ET_FAST", "9")), "et_slow": float(os.getenv("ET_SLOW", "21")), "et_tp1_usd": float(os.getenv("ET_TP1_USD", "0")), "et_tp1_pct": float(os.getenv("ET_TP1_PCT", "50")),
         # ===== TMO Scalper (entry_mode tmo_scalper, siehe tmo_scalper.py) =====
-        "tm_resolution": os.getenv("TM_RESOLUTION", "1m"), "tm_tf2": os.getenv("TM_TF2", "5m"), "tm_tf3": os.getenv("TM_TF3", "30m"),
+        "tm_resolution": os.getenv("TM_RESOLUTION", "1m"), "tm_tf2": os.getenv("TM_TF2", "2m"), "tm_tf3": os.getenv("TM_TF3", "3m"),
         "tm_len": float(os.getenv("TM_LEN", "14")), "tm_calc": float(os.getenv("TM_CALC", "5")), "tm_smooth": float(os.getenv("TM_SMOOTH", "3")),
         "tm_ob": float(os.getenv("TM_OB", "9")), "tm_os": float(os.getenv("TM_OS", "-9")), "tm_src": os.getenv("TM_SRC", "both"),
         "tm_ext1": os.getenv("TM_EXT1", "false"), "tm_ext2": os.getenv("TM_EXT2", "false"), "tm_first": os.getenv("TM_FIRST", "false"),
@@ -2331,7 +2331,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <button type="button" id="wac-tab-live" class="pill on">🔴 Live</button>
     <button type="button" id="wac-tab-bt" class="pill">📊 Backtest-Trades</button>
     <select id="wac-tf" class="pill-select" title="Zeitrahmen">
-      <option value="">TF: Strategie</option><option value="5s">5s</option><option value="10s">10s</option><option value="15s">15s</option><option value="30s">30s</option><option value="45s">45s</option><option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option><option value="15m">15m</option><option value="30m">30m</option><option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option>
+      <option value="">TF: Strategie</option><option value="5s">5s</option><option value="10s">10s</option><option value="15s">15s</option><option value="30s">30s</option><option value="45s">45s</option><option value="1m">1m</option><option value="2m">2m</option><option value="3m">3m</option><option value="4m">4m</option><option value="5m">5m</option><option value="6m">6m</option><option value="7m">7m</option><option value="8m">8m</option><option value="9m">9m</option><option value="10m">10m</option><option value="15m">15m</option><option value="30m">30m</option><option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option>
     </select>
     <button type="button" id="wac-center" class="pill" title="Aktuelle Kerze in die Mitte des Charts setzen">🎯 Mitte</button>
     <button type="button" id="wac-fit" class="pill" title="Gesamten Verlauf einpassen">⤢ Alles</button>
@@ -10551,7 +10551,8 @@ async def handle_wa_live_chart(request):
     is_sa = cfg.get("entry_mode") == "sar_ema"
     tf = request.query.get("tf", "")
     SUBMIN = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "45s": 45}
-    if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN:
+    _tm_tf_ok = is_tm and tf in ("1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "12m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h")
+    if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN and not _tm_tf_ok:
         tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("rz_resolution", "5m") if is_rz else cfg.get("ph_resolution", "5m") if is_ph else cfg.get("et_resolution", "5m") if is_et else cfg.get("tm_resolution", "1m") if is_tm else cfg.get("bk_resolution", "5m") if is_bk else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
         if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)) and not (is_et and re.match(r"^\d{2,4}s$", str(tf)) and int(str(tf)[:-1]) >= 60 and int(str(tf)[:-1]) % 30 == 0):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
             tf = "5m"
@@ -10572,7 +10573,7 @@ async def handle_wa_live_chart(request):
         if not data:
             return web.json_response({"ok": False, "reason": f"sammelt noch Sekunden-Kerzen für {tf} … (der Puffer füllt sich nach dem Start; Bot einmal aktiv starten)"})
     else:
-        data = await fetch_candles_binance_multi(symbol, tf, count_back=1000, market_type=cfg.get("binance_market_type", "spot"))
+        data = await fetch_candles_binance_multi(symbol, "1m" if is_tm else tf, count_back=1000, market_type=cfg.get("binance_market_type", "spot"))
     if not data:
         return web.json_response({"ok": False, "reason": "lädt noch … (keine Kerzen erhalten)"})
     ts, o, h, l, c = data

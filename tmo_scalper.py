@@ -61,7 +61,7 @@ def _tfs(tf):
 def tm_params(cfg):
     src = str(cfg.get("tm_src", "both")).lower()
     return {
-        "tf1": _tf(cfg, "tm_resolution", "1m"), "tf2": _tf(cfg, "tm_tf2", "5m"), "tf3": _tf(cfg, "tm_tf3", "30m"),
+        "tf1": _tf(cfg, "tm_resolution", "1m"), "tf2": _tf(cfg, "tm_tf2", "2m"), "tf3": _tf(cfg, "tm_tf3", "3m"),
         "len": max(2, min(200, int(_f(cfg, "tm_len", 14)))), "calc": max(1, min(100, int(_f(cfg, "tm_calc", 5)))), "smooth": max(1, min(100, int(_f(cfg, "tm_smooth", 3)))),
         "ob": _f(cfg, "tm_ob", 9.0), "os": -abs(_f(cfg, "tm_os", -9.0)),
         "src": src if src in ("both", "tmo1", "tmo2") else "both",
@@ -425,6 +425,8 @@ def _visual_positions(ts, o, h, l, c, buy, sell, p, margin, lev, start_i):
 
 
 async def tm_chart_payload(symbol, cfg, tf):
+    if tf in TF_OPTS and tf != cfg.get("tm_resolution"):      # Kerzen-Auswahl oben links im Chart = TMO-1-Zeitrahmen (Handelszeitrahmen) nur fuer die Ansicht
+        cfg = dict(cfg, tm_resolution=tf)
     p = tm_params(cfg)
     got = await _fetch3(symbol, cfg, p, 1000)
     if not got:
