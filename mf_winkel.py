@@ -65,6 +65,10 @@ def _tfs(tf):
 def mw_params(cfg):
     return {
         "tf": _tf(cfg, "mw_resolution", "5m"),
+        "src": (str(cfg.get("mw_source", "mf")) if str(cfg.get("mw_source", "mf")) in ("mf", "wa", "both") else "mf"),
+        "wa_n1": max(1, min(200, int(_f(cfg, "mw_wa_n1", 10)))), "wa_n2": max(1, min(200, int(_f(cfg, "mw_wa_n2", 21)))),
+        "wa_sig": max(1, min(100, int(_f(cfg, "mw_wa_sig", 4)))), "wa_scale": max(0.01, _f(cfg, "mw_wa_scale", 1.35)),
+        "wa_line": ("wt1" if str(cfg.get("mw_wa_line", "wt2")) == "wt1" else "wt2"),
         "len": max(2, min(200, int(_f(cfg, "mw_len", 14)))),
         "scale": max(0.1, _f(cfg, "mw_scale", 1.2)),
         "h4": _on(cfg, "mw_4h", "false"),
@@ -77,6 +81,11 @@ def mw_params(cfg):
         "be_plus": max(0.0, _f(cfg, "mw_be_plus_usd", 0.0)),
         "sl_usd": max(0.0, _f(cfg, "mw_sl_usd", 0.0)),
     }
+
+
+def _src_txt(p):
+    wa = f"Wellenanker-Welle {p['wa_line']} (Kanal {p['wa_n1']}, Durchschnitt {p['wa_n2']}, Signal {p['wa_sig']}, Skalierung {p['wa_scale']:g})"
+    return {"mf": "Geldfluss", "wa": wa, "both": "Geldfluss UND " + wa + " (beide Winkel müssen über der Schwelle liegen, es zählt der kleinere)"}[p["src"]]
 
 
 def mw_ladder(direction, entry, size, cfg):
@@ -98,7 +107,9 @@ def _sl_after_tp1(d1, entry, tp1, p):
 
 def mw_warm(p):
     """Kerzen Einlaufzeit (Geldfluss-SMA, ATR-RMA 14, Glaettung)."""
-    return p["len"] + 110 + p["lookback"] + 6 * p["smooth"]
+    w_mf = p["len"] + 110 + p["lookback"] + 6 * p["smooth"]
+    w_wa = p["wa_n1"] * 2 + p["wa_n2"] * 3 + p["wa_sig"] + 5 + 14 + 110 + p["lookback"] + 6 * p["smooth"]
+    return w_mf if p.get("src", "mf") == "mf" else w_wa if p["src"] == "wa" else max(w_mf, w_wa)
 
 
 # ----------------------------------------------------------------------------
@@ -156,31 +167,41 @@ def _w_series(m, atr, first, L, lb, factor):
     return w
 
 
-def _calc(tag, cs, p, cache):
-    """Geldfluss m und geglaetteter Winkel wg fuer Kerzen cs = (ts, o, h, l, c, v). Teilergebnisse werden fuer den Monte Carlo zwischengespeichert."""
-    L, sc, lb, fa, sm = p["len"], p["scale"], p["lookback"], p["factor"], p["smooth"]
-    k1 = (tag, "m", L, sc)
+def _calc_one(tag, cs, p, cache, kind):
+    """Geldfluss ("mf") bzw. Wellenanker-Welle ("wa") m und geglaetteter Winkel wg fuer Kerzen cs = (ts, o, h, l, c, v).
+    Teilergebnisse werden fuer den Monte Carlo zwischengespeichert."""
+    lb, fa, sm = p["lookback"], p["factor"], p["smooth"]
+    if kind == "mf":
+        L, sc = p["len"], p["scale"]
+        kp = ("mf", L, sc)
+    else:
+        L, sc = 1, 0          # die Welle ist ab der 1. Kerze definiert -> ATR-RMA startet wie in Pine bei Kerze 14; die Einlaufzeit steckt in mw_warm
+        kp = ("wa", p["wa_n1"], p["wa_n2"], p["wa_sig"], p["wa_scale"], p["wa_line"])
+    k1 = (tag, "m") + kp
     if cache is not None and k1 in cache:
         m = cache[k1]
     else:
-        m = _m_series(cs[2], cs[3], cs[4], cs[5], L, sc)
+        if kind == "mf":
+            m = _m_series(cs[2], cs[3], cs[4], cs[5], L, sc)
+        else:
+            m = _g()._wt_series(list(cs[4]), {"wf_n1": p["wa_n1"], "wf_n2": p["wa_n2"], "wf_sig": p["wa_sig"], "wf_scale": p["wa_scale"], "wf_line": p["wa_line"]})
         if cache is not None:
             cache[k1] = m
-    k2 = (tag, "a", L, sc)
+    k2 = (tag, "a") + kp
     if cache is not None and k2 in cache:
         atr, first = cache[k2]
     else:
         atr, first = _atr_series(m, L)
         if cache is not None:
             cache[k2] = (atr, first)
-    k3 = (tag, "w", L, sc, lb, fa)
+    k3 = (tag, "w") + kp + (lb, fa)
     if cache is not None and k3 in cache:
         w = cache[k3]
     else:
         w = _w_series(m, atr, first, L, lb, fa)
         if cache is not None:
             cache[k3] = w
-    k4 = (tag, "g", L, sc, lb, fa, sm)
+    k4 = (tag, "g") + kp + (lb, fa, sm)
     if cache is not None and k4 in cache:
         wg = cache[k4]
     else:
@@ -192,6 +213,20 @@ def _calc(tag, cs, p, cache):
         if cache is not None:
             cache[k4] = wg
     return m, wg
+
+
+def _calc(tag, cs, p, cache):
+    """Quelle des Winkels: Geldfluss ("mf"), Wellenanker ("wa") oder beide ("both": beide Winkel muessen in dieselbe Richtung zeigen,
+    es zaehlt der kleinere Betrag - die Schwelle wird also nur ueberschritten, wenn BEIDE darueber liegen). -> (m fuer die Anzeige, Winkel)"""
+    src = p.get("src", "mf")
+    if src == "mf":
+        return _calc_one(tag, cs, p, cache, "mf")
+    if src == "wa":
+        return _calc_one(tag, cs, p, cache, "wa")
+    m, a = _calc_one(tag, cs, p, cache, "mf")
+    _, b = _calc_one(tag, cs, p, cache, "wa")
+    comb = [(min(x, y) if (x > 0 and y > 0) else max(x, y) if (x < 0 and y < 0) else 0.0) for x, y in zip(a, b)]
+    return m, comb
 
 
 def mw_signals(bg, b4, p, cache=None):
@@ -334,7 +369,7 @@ async def mw_step(symbol):
     st["mw_last_ts"] = ts[-1]
     if first:
         st["mw_hb"] = now
-        G.debug_log(f"🟢 [{symbol}] MF Winkel gestartet ({p['tf']}, Geldfluss {'4h' if p['h4'] else 'Chart'}, Länge {p['len']}, Schwelle {p['deg']:g}°): wartet auf das nächste Signal")
+        G.debug_log(f"🟢 [{symbol}] MF Winkel gestartet ({p['tf']}, Quelle {p['src']}, {'4h' if p['h4'] else 'Chart'}, Länge {p['len']}, Schwelle {p['deg']:g}°): wartet auf das nächste Signal")
         return
     for i in new_idx:
         tri = "long" if sg["buy"][i] else "short" if sg["sell"][i] else None
@@ -413,7 +448,7 @@ async def run_mw_backtest(symbol, cfg, days, exclude_top_n=1):
     return {
         "symbol": symbol, "entry_mode": "ema_angle", "resolution": p["tf"], "requested_days": days, "actual_days_covered": cover,
         "candles_processed": n, "candle_cap": G.BACKTEST_MAX_CANDLES.get("green_block", 100_000), "cache_used": False,
-        "note": f"{note0}MF WINKEL: Zeitrahmen {p['tf']}, Geldfluss {'vom 4h-Chart (zuletzt abgeschlossene 4h-Kerze)' if p['h4'] else 'vom Chart'}, Geldfluss-Länge {p['len']}, Skalierung {p['scale']:g}, "
+        "note": f"{note0}MF WINKEL: Zeitrahmen {p['tf']}, Winkel-Quelle: {_src_txt(p)}, {'vom 4h-Chart (zuletzt abgeschlossene 4h-Kerze)' if p['h4'] else 'vom Chart'}, {'' if p['src'] == 'wa' else f"Geldfluss-Länge {p['len']}, Skalierung {p['scale']:g}, "}"
                 f"Winkel über {p['lookback']} Kerzen, Winkel-Skalierung {p['factor']:g}, Glättung {p['smooth']}, Signal ab ±{p['deg']:g}°. "
                 f"LONG: Winkel kreuzt über +{p['deg']:g}°, SHORT: unter -{p['deg']:g}° (immer nur Wechsel Long ↔ Short). Einstieg zum Schlusskurs der Kerze, das Gegensignal schließt und dreht, "
                 f"Richtung {ep['direction']}. "
