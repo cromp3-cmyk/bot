@@ -26,8 +26,10 @@ import itertools
 import random
 
 GB = None
-TF_OPTS = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "12m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h"]
+SEC_TF = ["5s", "10s", "15s", "30s", "45s"]       # Sekunden-Zeitrahmen (aus 1s-Kerzen von Binance-Spot gebaut)
+TF_OPTS = SEC_TF + ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "12m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h"]
 H4 = 4 * 3600
+SEC_DAYS = 3         # max. Backtest-Tage bei Sekunden-Zeitrahmen
 
 
 def _g():
@@ -57,7 +59,7 @@ def _tf(cfg, k, d):
 
 def _tfs(tf):
     """Sekunden eines Zeitrahmens wie '5m', '4h'."""
-    return int(tf[:-1]) * (3600 if tf.endswith("h") else 60)
+    return int(tf[:-1]) * (3600 if tf.endswith("h") else 1 if tf.endswith("s") else 60)
 
 
 def mw_params(cfg):
@@ -363,11 +365,16 @@ async def _load(symbol, cfg, p, days):
     rs = _tfs(p["tf"])
     mk = cfg.get("binance_market_type", "spot")
     w = mw_warm(p)
-    want = int(days * 86400 / rs) + w + 5
     note = ""
+    if p["tf"] in SEC_TF and p["h4"]:
+        return None, None, "Der 4h-Geldfluss geht nicht mit Sekunden-Zeitrahmen (die 4h-Einlaufzeit wäre mehr als 3 Tage). Bitte 4h-Geldfluss ausschalten.", ""
+    if p["tf"] in SEC_TF and days > SEC_DAYS:
+        days = SEC_DAYS
+        note = f"Bei Sekunden-Zeitrahmen ({p['tf']}) auf {SEC_DAYS} Tage begrenzt (1-Sekunden-Daten von Binance-Spot, sehr viele Daten). "
+    want = int(days * 86400 / rs) + w + 5
     if want > max_c:
         want = max_c
-        note = f"Auf {max_c} Kerzen begrenzt (≈ {max_c * rs / 86400:.0f} Tage inkl. Einlaufzeit). "
+        note += f"Auf {max_c} Kerzen begrenzt (≈ {max_c * rs / 86400:.0f} Tage inkl. Einlaufzeit). "
     vd = await hk_fetch_vol(symbol, p["tf"], want, rs, mk)
     if not vd:
         return None, None, "Keine Kerzen mit Volumen erhalten (MF Winkel braucht Volumen, Quelle: Binance).", ""
@@ -472,7 +479,7 @@ async def mw_chart_payload(symbol, cfg, tf):
     if tf in TF_OPTS:      # Kerzen-Auswahl oben links im Chart = Zeitrahmen (nur fuer die Ansicht)
         cfg = dict(cfg, mw_resolution=tf)
     p = mw_params(cfg)
-    cn = _counts(p, 1000)
+    cn = _counts(p, 500 if p["tf"] in SEC_TF else 1000)
     bg = await _fetch(symbol, cfg, p["tf"], cn[0])
     if not bg or len(bg[4]) < mw_warm(p) + 5:
         return None
@@ -676,7 +683,7 @@ async def run_mw_tf_montecarlo(symbol, cfg, days, resolutions, exclude_top_n=1):
     """Gleiche Einstellungen mit verschiedenen Zeitrahmen im selben Zeitfenster (alle aus 1m-Kerzen mit Volumen gebildet)."""
     from hosskombi import hk_fetch_vol, _agg_vol
     G = _g()
-    tfs = [r for r in TF_OPTS if r in [str(x) for x in (resolutions or [])]]
+    tfs = [r for r in TF_OPTS if r not in SEC_TF and r in [str(x) for x in (resolutions or [])]]
     if not tfs:
         return {"error": "Bitte mindestens einen Zeitrahmen auswählen."}
     p = mw_params(cfg)
