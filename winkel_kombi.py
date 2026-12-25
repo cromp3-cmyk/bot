@@ -1,0 +1,427 @@
+"""
+Winkel Kombi - eigene Strategie nach dem Hintergrund-Signal "Hintergrund (Winkel)" im Wellenanker-Pine-Skript.
+
+Pine:  alleGruen = alle angehakten Winkel > minDeg,  alleRot = alle angehakten Winkel < -minDeg
+       BUY  = alleGruen und das letzte Signal war nicht BUY      SELL = alleRot und das letzte Signal war nicht SELL
+       -> das naechste Signal kommt erst beim Wechsel zur anderen Farbe (strikt abwechselnd, die Position dreht dann direkt).
+Die vier Winkel (Moneyflow, Wellenanker wt1, Stochastic, 9-EMA) werden einzeln ausgewaehlt, die Winkel-Berechnung kommt aus winkel3.py /
+mf_winkel.py (gleiche Formel wie im Skript). Einstellbar sind nur: Zeitrahmen (ab 5 Sek), die 4 Winkel-Werte (Winkel ueber X Kerzen,
+Skalierung, Glaettung, Hintergrund erst ab Grad), die Auswahl der Winkel, optional TP1 (Teilverkauf, danach SL auf Einstieg), fester SL und
+optional "Schneller Wechsel" (Position dreht schon, wenn der ERSTE Winkel die Farbe wechselt).
+Die Positionsverwaltung laeuft ueber die gemeinsame EMA-Winkel-Engine aus greenblock.py (exit_mode "flip").
+"""
+import asyncio
+import itertools
+import math
+import random
+import time
+
+import mf_winkel as M
+import winkel3 as W
+
+WK_STEP = {"deg": 2.0, "tp1_usd": 0.5, "sl_usd": 0.5}
+WK_MC_PARAMS = {
+    "lookback": ("wk_lookback", int, 0), "factor": ("wk_factor", float, 1), "smooth": ("wk_smooth", int, 0), "deg": ("wk_deg", float, 0),
+    "tp1_usd": ("wk_tp1_usd", float, 2), "sl_usd": ("wk_sl_usd", float, 2),
+}
+_ZERO_OK = ("deg", "tp1_usd", "sl_usd")
+
+
+def _g():
+    return M._g()
+
+
+def _w3c(cfg):
+    """wk_*-Einstellungen als w3_*-Einstellungen (die Winkel-Berechnung aus winkel3.py wird wiederverwendet; alles andere = Pine-Standard)."""
+    return {
+        "w3_resolution": cfg.get("wk_resolution", "5m"), "w3_lookback": cfg.get("wk_lookback", 3), "w3_factor": cfg.get("wk_factor", 2.0),
+        "w3_smooth": cfg.get("wk_smooth", 5), "w3_deg": cfg.get("wk_deg", 0), "w3_mode": "flip", "w3_direction": "both",
+        "w3_use_mf": cfg.get("wk_use_mf", "true"), "w3_use_wa": cfg.get("wk_use_wa", "true"), "w3_use_st": cfg.get("wk_use_st", "true"), "w3_use_ema": cfg.get("wk_use_ema", "true"),
+        "w3_sl_usd": cfg.get("wk_sl_usd", 0), "binance_market_type": cfg.get("binance_market_type", "spot"),
+    }
+
+
+def wk_params(cfg):
+    p = W.w3_params(_w3c(cfg))
+    p["tp1_usd"] = max(0.0, M._f(cfg, "wk_tp1_usd", 0.0))
+    p["tp1_pct"] = max(1.0, min(100.0, M._f(cfg, "wk_tp1_pct", 50.0)))
+    p["fast"] = M._on(cfg, "wk_fast", "false")
+    p["direction"] = "both"
+    return p
+
+
+def wk_ladder(direction, entry, size, cfg):
+    """TP1 als Teilverkauf: Preis, bei dem die Position wk_tp1_usd $ im Gewinn ist -> [(Preis, Prozent)] oder []."""
+    p = wk_params(cfg)
+    if p["tp1_usd"] <= 0 or not size or size <= 0 or not entry:
+        return []
+    sgn = 1 if direction == "long" else -1
+    return [(entry + sgn * p["tp1_usd"] / size, p["tp1_pct"])]
+
+
+def wk_signals(bg, p, cache=None):
+    """Pine-Hintergrund-Signal; mit 'Schneller Wechsel' dreht die Position schon, wenn der erste Winkel die Nulllinie (Farbe) wechselt."""
+    sg = W.w3_signals(bg, p, cache)
+    if not p["fast"]:
+        return sg
+    act = sg["act"]
+    n = len(bg[0])
+    w = W.w3_warm(p)
+    d = p["deg"]
+    buy, sell, last = [False] * n, [False] * n, 0
+    for i in range(w + 1, n):
+        v = [a_[i] for a_ in act]
+        pv = [a_[i - 1] for a_ in act]
+        up = any(x <= 0 < y for x, y in zip(pv, v))          # ein Winkel wird gruen
+        dn = any(x >= 0 > y for x, y in zip(pv, v))          # ein Winkel wird rot
+        go_b = all(y > d for y in v) or (up and not dn)
+        go_s = all(y < -d for y in v) or (dn and not up)
+        if go_b and go_s:
+            continue
+        if go_b and last != 1:
+            buy[i], last = True, 1
+        elif go_s and last != -1:
+            sell[i], last = True, -1
+    out = dict(sg)
+    out["buy"], out["sell"] = buy, sell
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Live
+# ----------------------------------------------------------------------------
+_CACHE = {}
+_AUTO = {"t": {}, "next": 0.0}
+
+
+def _key(cfg):
+    return tuple(sorted((k_, str(v_)) for k_, v_ in cfg.items() if k_.startswith("wk_")))
+
+
+def _txt(p):
+    return " + ".join(W._note_one(k, p) for k in W._active(p))
+
+
+async def wk_step(symbol):
+    """Live (ca. jede Sekunde): SL/TP1 gegen den Live-Preis, bei jeder neuen geschlossenen Kerze das Signal auswerten."""
+    G = _g()
+    b = G.BOTS[symbol]
+    st, cfg = b["state"], b["config"]
+    now = time.time()
+    if cfg["bot_active"] and not st.get("session_started") and M._on(cfg, "wk_autostart", "true"):
+        t_go = _AUTO["t"].get(symbol)
+        if t_go is None:
+            t_go = _AUTO["t"][symbol] = max(now, _AUTO["next"]) + 5
+            _AUTO["next"] = t_go + 20
+            G.debug_log(f"🔁 [{symbol}] Winkel Kombi startet nach dem Deploy selbst in {int(t_go - now)} s")
+        if now >= t_go:
+            st["session_started"] = True
+            G.debug_log(f"▶️ [{symbol}] Winkel Kombi nach Deploy/Neustart automatisch gestartet")
+    if not cfg["bot_active"] or not st.get("session_started"):
+        if cfg["bot_active"] is False:
+            _AUTO["t"].pop(symbol, None)
+        if now - st.get("wk_hb", 0.0) > 300:
+            st["wk_hb"] = now
+            G.debug_log(f"⏸️ [{symbol}] Winkel Kombi pausiert (Bot nicht gestartet) - Stop und dann Start drücken")
+        st["wk_last_ts"] = None
+        _CACHE.pop(symbol, None)
+        return
+    p = wk_params(cfg)
+    rs = M._tfs(p["tf"])
+    price = st.get("last_price")
+    if st["position"] is not None:
+        await G._ea_sl_tp(symbol, price)
+    last = st.get("wk_last_ts")
+    cache = _CACHE.get(symbol)
+    ft = st.setdefault("wk_ft", 0.0)
+    g = cache["g"] if cache else None
+    due = int(now // rs) * rs * 1000
+    stale = g is None or g[0][-1] + rs * 1000 < due
+    if stale and (g is None or now - ft >= 4):
+        st["wk_ft"] = now
+        gx = await M._fetch(symbol, cfg, p["tf"], W._counts(p, 300))
+        if gx and len(gx[4]) > W.w3_warm(p) + 3:
+            g = gx
+    if g is None:
+        return
+    ts, c = g[0], g[4]
+    age = (now * 1000 - ts[-1]) / 1000 - rs
+    plausible = price is None or not c[-1] or abs(c[-1] - price) / price * 100 <= 2.0
+    if age > 300 + rs or not plausible:
+        return
+    key = (ts[-1], _key(cfg))
+    if cache is None or cache.get("key") != key:
+        sg = await asyncio.to_thread(wk_signals, g, p, None)
+        cache = {"key": key, "g": g, "sg": sg}
+        _CACHE[symbol] = cache
+    sg = cache["sg"]
+    if last is not None and ts[-1] <= last:
+        if now - st.get("wk_hb", 0.0) > 300:
+            st["wk_hb"] = now
+            G.debug_log(f"🟢 [{symbol}] Winkel Kombi läuft ({p['tf']}): {W._angles_txt(sg, p, -1)}, Position={st['position'] or 'flach'}")
+        return
+    first = last is None
+    new_idx = [len(ts) - 1] if first else [i for i in range(len(ts)) if ts[i] > last]
+    st["wk_last_ts"] = ts[-1]
+    if first:
+        st["wk_hb"] = now
+        G.debug_log(f"🟢 [{symbol}] Winkel Kombi gestartet ({p['tf']}, ab ±{p['deg']:g}°{', schneller Wechsel' if p['fast'] else ''}): wartet auf das nächste Signal")
+        return
+    for i in new_idx:
+        tri = "long" if sg["buy"][i] else "short" if sg["sell"][i] else None
+        if tri is None:
+            continue
+        px = price if (i == len(ts) - 1 and price is not None) else c[i]
+        G.debug_log(f"🧩 [{symbol}] Winkel Kombi: {'alle aktiven Winkel grün' if tri == 'long' else 'alle aktiven Winkel rot'} -> {tri.upper()} @ {px} ({W._angles_txt(sg, p, i)})")
+        await G._ea_signal(symbol, tri, False, False, px, min(a_[i] for a_ in sg["act"]) if tri == "long" else max(a_[i] for a_ in sg["act"]), "Winkel Kombi")
+
+
+# ----------------------------------------------------------------------------
+# Backtest
+# ----------------------------------------------------------------------------
+def _sim(bg, cfg, sg, start_i):
+    G = _g()
+    n = len(bg[4])
+    margin, lev = float(cfg.get("margin", 100)), float(cfg.get("leverage", 10))
+    return G._ea_simulate(tuple(bg[:5]), cfg, G._ea_params(cfg), (sg["buy"], sg["sell"], None, [False] * n, [False] * n, None, None), start_i,
+                          lambda d, px, i: wk_ladder(d, px, (margin * lev) / px, cfg))
+
+
+def _rules(p):
+    return (f"Winkel Kombi (wie das Hintergrund-Signal im Pine-Skript): BUY, sobald alle aktiven Winkel über +{p['deg']:g}° liegen, SELL, sobald alle unter -{p['deg']:g}° liegen; "
+            f"das nächste Signal kommt erst beim Wechsel zur anderen Farbe, die Position dreht dann direkt. "
+            + ("Schneller Wechsel an: die Position dreht schon, wenn der erste aktive Winkel die Farbe (Nulllinie) wechselt. " if p["fast"] else "")
+            + (f"TP1 bei {p['tp1_usd']:g} $ Gewinn ({p['tp1_pct']:g} % Teilverkauf), danach SL des Rests auf den Einstieg. " if p["tp1_usd"] > 0 else "Kein TP1. ")
+            + (f"Fester SL bei {p['sl_usd']:g} $ Verlust (gilt bis TP1). " if p["sl_usd"] > 0 else "Kein fester SL. "))
+
+
+async def run_wk_backtest(symbol, cfg, days, exclude_top_n=1):
+    G = _g()
+    p = wk_params(cfg)
+    bg, _b4, err, note0 = await M._load(symbol, W._mwc(_w3c(cfg)), p, days)
+    if err:
+        return {"error": err}
+    sg = await asyncio.to_thread(wk_signals, bg, p, None)
+    if sg["start"] >= len(bg[4]) - 60:
+        return {"error": "Zu wenig Kerzen: die Indikatoren sind im Zeitraum nicht eingelaufen. Mehr Tage wählen."}
+    start_i = sg["start"]
+    trades, counts = await asyncio.to_thread(_sim, bg, cfg, sg, start_i)
+    stats = G.summarize_backtest_trades(trades, exclude_top_n)
+    ts = bg[0]
+    return {
+        "symbol": symbol, "entry_mode": "ema_angle", "resolution": p["tf"], "requested_days": days, "actual_days_covered": round((ts[-1] - ts[start_i]) / 86_400_000, 1),
+        "candles_processed": len(bg[4]), "candle_cap": G.BACKTEST_MAX_CANDLES.get("green_block", 100_000), "cache_used": False,
+        "note": f"{note0}WINKEL KOMBI: Zeitrahmen {p['tf']}. Aktive Winkel: {_txt(p)}; Winkel über {p['lookback']} Kerzen, Skalierung {p['factor']:g}, Glättung {p['smooth']}. "
+                + _rules(p) + f"{counts['long']} Long-/{counts['short']} Short-Einstiege. Die ersten {start_i} Kerzen sind Einlaufzeit und werden nicht gehandelt.",
+        "signals_buy": counts["long"], "signals_sell": counts["short"], "stats": stats,
+        "stats_long": G.summarize_backtest_trades([t for t in trades if t["dir"] == "long"], exclude_top_n),
+        "stats_short": G.summarize_backtest_trades([t for t in trades if t["dir"] == "short"], exclude_top_n),
+        "trades": trades,
+    }
+
+
+# ----------------------------------------------------------------------------
+# Chart (Dashboard)
+# ----------------------------------------------------------------------------
+def _visual(ts, h, l, c, sg, start_i, cfg, p):
+    """Positionen nachzeichnen: Einstieg, TP1 (Teilverkauf), SL auf Einstieg nach TP1, fester SL, Wechsel beim Gegensignal. -> (Boxen, Marker)"""
+    margin, lev = float(cfg.get("margin", 100)), float(cfg.get("leverage", 10))
+    boxes, marks = [], []
+    pos = None
+    m = len(c)
+
+    def box(i):
+        boxes.append({"t1": ts[pos["i"]] // 1000, "t2": ts[i] // 1000, "entry": pos["e"], "sl": pos["sl"], "tp": pos["tp1"], "tp2": None, "kind": pos["name"], "result": ""})
+
+    def close(i, px, txt):
+        nonlocal pos
+        pnl = (px - pos["e"]) * pos["d"]
+        box(i)
+        marks.append({"time": ts[i] // 1000, "kind": "bk_tp" if pnl > 0 or (pos["hit"] and txt != "✕ SL") else "bk_sl", "dir": pos["name"], "price": px, "text": txt})
+        pos = None
+
+    for i in range(max(start_i, 1), m):
+        if pos is not None and i > pos["i"]:
+            d1 = pos["d"]
+            if pos["sl"] is not None and ((l[i] <= pos["sl"]) if d1 == 1 else (h[i] >= pos["sl"])):
+                close(i, pos["sl"], "✕ SL")
+            elif not pos["hit"] and pos["tp1"] is not None and ((h[i] >= pos["tp1"]) if d1 == 1 else (l[i] <= pos["tp1"])):
+                marks.append({"time": ts[i] // 1000, "kind": "bk_tp", "dir": pos["name"], "price": pos["tp1"], "text": f"TP1 {p['tp1_pct']:g}%"})
+                if p["tp1_pct"] >= 99.5:
+                    close(i, pos["tp1"], "TP1 100%")
+                else:
+                    pos["hit"], pos["sl"] = True, pos["e"]
+        if sg["buy"][i] or sg["sell"][i]:
+            name = "long" if sg["buy"][i] else "short"
+            if pos is not None and pos["name"] != name:
+                close(i, c[i], "Wechsel")
+            if pos is None:
+                size = (margin * lev) / c[i]
+                d1 = 1 if name == "long" else -1
+                pos = {"name": name, "d": d1, "e": c[i], "i": i, "hit": False,
+                       "sl": (c[i] - d1 * p["sl_usd"] / size) if p["sl_usd"] > 0 else None,
+                       "tp1": (c[i] + d1 * p["tp1_usd"] / size) if p["tp1_usd"] > 0 else None}
+                ang = min(a_[i] for a_ in sg["act"]) if name == "long" else max(a_[i] for a_ in sg["act"])
+                marks.append({"time": ts[i] // 1000, "kind": name, "price": c[i], "text": f"{'▲ LONG' if name == 'long' else '▼ SHORT'} {ang:.0f}°"})
+    if pos is not None:
+        box(m - 1)
+    return boxes, marks
+
+
+async def wk_chart_payload(symbol, cfg, tf):
+    if tf in M.TF_OPTS:
+        cfg = dict(cfg, wk_resolution=tf)
+    p = wk_params(cfg)
+    bg = await M._fetch(symbol, cfg, p["tf"], W._counts(p, 500 if p["tf"] in M.SEC_TF else 1000))
+    if not bg or len(bg[4]) < W.w3_warm(p) + 5:
+        return None
+    sg = await asyncio.to_thread(wk_signals, bg, p, None)
+    ts, o, h, l, c = bg[:5]
+    m = len(c)
+    boxes, marks = _visual(ts, h, l, c, sg, sg["start"], cfg, p)
+    candles = [{"time": ts[i] // 1000, "open": o[i], "high": h[i], "low": l[i], "close": c[i]} for i in range(m)]
+    t_first = candles[0]["time"]
+    s0 = sg["start"]
+    mn = [min(a_[i] for a_ in sg["act"]) for i in range(m)]
+    mx = [max(a_[i] for a_ in sg["act"]) for i in range(m)]
+    return {"lb_trades": [t_ for t_ in boxes if t_["t1"] >= t_first][-40:], "candles": candles,
+            "wt1": [{"time": ts[i] // 1000, "value": round(mn[i], 3)} for i in range(s0, m)],      # kleinster der aktiven Winkel (BUY: alle > Schwelle)
+            "wt2": [{"time": ts[i] // 1000, "value": round(mx[i], 3)} for i in range(s0, m)],      # groesster der aktiven Winkel (SELL: alle < -Schwelle)
+            "markers": sorted(marks, key=lambda x_: x_["time"])[-300:], "levels": [], "boxes": [], "gb_lines": [],
+            "entry_mode": "gb", "wt1v": round(mn[-1], 1), "wt2v": round(mx[-1], 1), "bars": m}
+
+
+# ----------------------------------------------------------------------------
+# Monte Carlo
+# ----------------------------------------------------------------------------
+def _apply(cfg, over):
+    c2 = dict(cfg)
+    for k, v in over.items():
+        c2[WK_MC_PARAMS[k][0]] = v
+    return c2
+
+
+def _row(over, stt, tr, te):
+    out = {WK_MC_PARAMS[k][0]: over.get(k) for k in WK_MC_PARAMS}
+    out.update({"trades": stt["trades"], "win_rate_pct": stt["win_rate_pct"], "total_pnl_usd": stt["total_pnl_usd"],
+                "total_pnl_excl_top_n_usd": stt["total_pnl_excl_top_n_usd"], "max_drawdown_usd": stt["max_drawdown_usd"],
+                "pnl_train": tr["total_pnl_usd"], "pnl_test": te["total_pnl_usd"], "trades_test": te["trades"]})
+    return out
+
+
+def _mc_compute(bg, cfg, combos, start_i, top_n, deadline):
+    G = _g()
+    ts = bg[0]
+    n = len(ts)
+    split_ts = ts[start_i + int((n - start_i) * (1 - G.GB_MC_TEST_FRACTION))]
+    calc_cache = {}
+
+    def run_one(over):
+        c2 = _apply(cfg, over)
+        p = wk_params(c2)
+        sg = wk_signals(bg, p, calc_cache)
+        if len(calc_cache) > 60:
+            calc_cache.clear()
+        trades, _cnt = _sim(bg, c2, sg, start_i)
+        stt, tr, te = M._split(trades, split_ts, top_n)
+        return _row(over, stt, tr, te)
+
+    out = []
+    for over in combos:
+        if time.time() > deadline:
+            break
+        out.append(run_one(over))
+    return out, run_one({})
+
+
+async def run_wk_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed=None, max_dd_usd=0.0):
+    G = _g()
+    if not vary:
+        return {"error": "Bitte mindestens einen Wert zum Variieren auswählen."}
+    ranges = {}
+    try:
+        for k, (a, b_) in vary.items():
+            if k not in WK_MC_PARAMS:
+                return {"error": f"Unbekannter Wert '{k}'."}
+            typ = WK_MC_PARAMS[k][1]
+            lo, hi = sorted((typ(a), typ(b_)))
+            if (k in _ZERO_OK and lo < 0) or (k not in _ZERO_OK and lo <= 0):
+                return {"error": "Alle Bereiche müssen größer als 0 sein (Grad, TP1 $ und SL $ dürfen 0 sein)."}
+            if k in ("lookback", "smooth") and hi > 100:
+                return {"error": "Winkel über X Kerzen / Glättung dürfen höchstens 100 sein."}
+            if k == "deg" and hi > 89:
+                return {"error": "Winkel dürfen höchstens 89° sein."}
+            ranges[k] = (lo, hi)
+    except (TypeError, ValueError):
+        return {"error": "Ungültige Bereiche für die Parameter."}
+    bp = wk_params(cfg)
+    wcfg = dict(cfg, wk_lookback=int(ranges["lookback"][1]) if "lookback" in ranges else bp["lookback"],
+                wk_smooth=int(ranges["smooth"][1]) if "smooth" in ranges else bp["smooth"])
+    wp = wk_params(wcfg)
+    bg, _b4, err, note = await M._load(symbol, W._mwc(_w3c(wcfg)), wp, days)
+    if err:
+        return {"error": err}
+    n = len(bg[4])
+    if n > G.GB_MC_MAX_CANDLES:
+        return {"error": f"Zu viele Kerzen ({n}) für den Test - kürzeren Zeitraum oder größeren Zeitrahmen wählen."}
+    start_i = min(W.w3_warm(wp) + 1, n)
+    if n < start_i + 300:
+        return {"error": f"Zu wenig Kerzen: {n}, nötig ~{start_i} Einlaufzeit + 300 zum Testen. Mehr Tage wählen oder kleineren Zeitrahmen."}
+    runs = max(1, min(G.GB_MC_MAX_RUNS, int(runs)))
+    keys = sorted(ranges)
+    axes, space = {}, 1
+    for k in keys:
+        lo, hi = ranges[k]
+        typ, dec = WK_MC_PARAMS[k][1], WK_MC_PARAMS[k][2]
+        if typ is int:
+            vals = list(range(lo, hi + 1))
+        else:
+            step = WK_STEP.get(k, 10 ** -dec)
+            vals = [round(lo + i * step, max(dec, 1)) for i in range(int(math.floor((hi - lo) / step + 1e-9)) + 1)]
+        axes[k] = vals
+        space *= len(vals)
+    combos = []
+    if space <= runs + 1:
+        for tup in itertools.product(*(axes[k] for k in keys)):
+            combos.append(dict(zip(keys, tup)))
+        note = (f"Raster: alle {space} Kombinationen werden getestet. " + note).strip()
+    else:
+        rng = random.Random(seed)
+        seen = set()
+        for _ in range(runs * 30):
+            if len(combos) >= runs:
+                break
+            o_ = {k: rng.choice(axes[k]) for k in keys}
+            key = tuple(o_[k] for k in keys)
+            if key not in seen:
+                seen.add(key)
+                combos.append(o_)
+        note = (f"Zufall: {len(combos)} von {space} möglichen Kombinationen gezogen. " + note).strip()
+    deadline = time.time() + G.GB_MC_TIME_BUDGET
+    results, baseline = await asyncio.to_thread(_mc_compute, bg, cfg, combos, start_i, exclude_top_n, deadline)
+    reliable = [r for r in results if r["trades"] >= G.GB_MC_MIN_RELIABLE_TRADES]
+    robust = [r for r in reliable if r["pnl_train"] > 0 and r["pnl_test"] > 0 and r["trades_test"] >= 3]
+    best = sorted(results, key=lambda r: (r["trades"] >= G.GB_MC_MIN_RELIABLE_TRADES, r["total_pnl_usd"]), reverse=True)
+    worst = sorted(results, key=lambda r: r["total_pnl_usd"])
+    lowdd = []
+    for r in reliable:
+        dd = abs(r["max_drawdown_usd"] or 0)
+        if r["total_pnl_usd"] <= 0 or (max_dd_usd > 0 and dd > max_dd_usd):
+            continue
+        lowdd.append(dict(r, pnl_dd_ratio=round(r["total_pnl_usd"] / dd, 2) if dd > 0 else 999.0))
+    lowdd.sort(key=lambda r: (r["pnl_dd_ratio"], r["pnl_test"]), reverse=True)
+    pnls = sorted(r["total_pnl_usd"] for r in reliable)
+    ts = bg[0]
+    if len(results) < len(combos):
+        note += f" Zeitlimit erreicht: nur {len(results)} von {len(combos)} Kombinationen geschafft - Zeitraum verkürzen."
+    return {
+        "symbol": symbol, "resolution": bp["tf"], "exit_mode": "flip",
+        "requested_days": days, "actual_days_covered": round((ts[-1] - ts[0]) / 86_400_000, 1), "usable_days": round((ts[-1] - ts[start_i]) / 86_400_000, 1),
+        "candles_processed": n, "min_reliable_trades": G.GB_MC_MIN_RELIABLE_TRADES,
+        "combos_tested": len(results), "combos_requested": len(combos), "test_fraction_pct": int(G.GB_MC_TEST_FRACTION * 100),
+        "varied": [WK_MC_PARAMS[k][0] for k in WK_MC_PARAMS if k in ranges], "note": note, "baseline": baseline,
+        "profitable_pct": round(sum(1 for x in pnls if x > 0) / len(pnls) * 100, 1) if pnls else 0,
+        "median_pnl_usd": round(pnls[len(pnls) // 2], 2) if pnls else 0,
+        "robust_count": len(robust), "lowdd_count": len(lowdd), "max_dd_limit": max_dd_usd,
+        "lowdd_results": lowdd[:30], "robust_results": sorted(robust, key=lambda r: r["pnl_test"], reverse=True)[:30], "results": best[:30], "worst_results": worst[:20],
+    }

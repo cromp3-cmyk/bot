@@ -567,6 +567,11 @@ async def gb_poll_loop(symbol):
                 await w3_step(symbol)
                 await asyncio.sleep(1.0)
                 continue
+            if cfg["entry_mode"] == "winkel_kombi":  # eigene Strategie "Winkel Kombi" (winkel_kombi.py; Positionsverwaltung aus der EMA-Winkel-Engine)
+                from winkel_kombi import wk_step
+                await wk_step(symbol)
+                await asyncio.sleep(1.0)
+                continue
             if cfg["entry_mode"] == "mf_winkel":  # eigene Strategie "MF Winkel" (mf_winkel.py; Positionsverwaltung aus der EMA-Winkel-Engine)
                 from mf_winkel import mw_step
                 await mw_step(symbol)
@@ -1506,8 +1511,17 @@ def _ea_cfg(cfg):
         c.update({
             "ea_resolution": cfg.get("w3_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("w3_sl_usd", 0), "ea_tp_usd": 0, "ea_tp_mode": "single",
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": "false", "ea_sl_to_tp1_on_tp2": "false",
-            "ea_exit_mode": "angle", "ea_exit_deg": cfg.get("w3_exit_deg", 0), "ea_direction": cfg.get("w3_direction", "both"), "ea_stack": "false", "ea_max_entries": 1,
+            "ea_exit_mode": "flip" if str(cfg.get("w3_mode", "exit")) == "flip" else "angle", "ea_exit_deg": cfg.get("w3_exit_deg", 0), "ea_direction": cfg.get("w3_direction", "both"), "ea_stack": "false", "ea_max_entries": 1,
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_be_deg": 0, "ea_be_half": "false",
+        })
+        return c
+    if cfg.get("entry_mode") == "winkel_kombi":      # Winkel Kombi: alle aktiven Winkel gruen = BUY, alle rot = SELL (Wechsel); optional TP1 (Teilprofit) -> SL auf Einstieg; optionaler fester SL
+        c = dict(cfg)
+        c.update({
+            "ea_resolution": cfg.get("wk_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("wk_sl_usd", 0), "ea_tp_usd": 0, "ea_tp_mode": "single",
+            "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "false",
+            "ea_exit_mode": "flip", "ea_direction": "both", "ea_stack": "false", "ea_max_entries": 1,
+            "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
         })
         return c
     if cfg.get("entry_mode") == "mf_winkel":         # MF Winkel: Signal eroeffnet, Gegensignal schliesst und dreht; TP1 (Teilprofit) -> SL auf Einstieg (+ Puffer); optional fester SL
@@ -1555,8 +1569,8 @@ def _ea_params(cfg):
     return {
         "hk": hk,
         "stack": str(cfg.get("ea_stack", "false")).lower() in ("1", "true", "yes", "on"), "max_entries": max(1, min(50, int(_fl(cfg, "ea_max_entries", 5)))),
-        "keep_rest": cfg.get("entry_mode") in ("ema_target", "mf_winkel"),     # EMA Target: ein einzelner Teil-TP schliesst NICHT den Rest
-        "nm": "Hoss Kombi" if hk else "EMA Target" if cfg.get("entry_mode") == "ema_target" else "TMO Scalper" if cfg.get("entry_mode") == "tmo_scalper" else "MF Winkel" if cfg.get("entry_mode") == "mf_winkel" else "Winkel 3" if cfg.get("entry_mode") == "winkel3" else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
+        "keep_rest": cfg.get("entry_mode") in ("ema_target", "mf_winkel", "winkel_kombi"),     # EMA Target: ein einzelner Teil-TP schliesst NICHT den Rest
+        "nm": "Hoss Kombi" if hk else "EMA Target" if cfg.get("entry_mode") == "ema_target" else "TMO Scalper" if cfg.get("entry_mode") == "tmo_scalper" else "MF Winkel" if cfg.get("entry_mode") == "mf_winkel" else "Winkel 3" if cfg.get("entry_mode") == "winkel3" else "Winkel Kombi" if cfg.get("entry_mode") == "winkel_kombi" else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
         "ema": max(1, min(500, int(_fl(cfg, "ea_ema_len", 9)))),
         "lookback": max(1, min(100, int(_fl(cfg, "ea_lookback", 3)))),
         "factor": max(0.1, _fl(cfg, "ea_factor", 10.0)),
@@ -1835,6 +1849,15 @@ def _ea_set_levels(st, cfg, target, price):
             debug_log("🎯 MF Winkel: kein TP1 (Wert 0) - Ausstieg über das Gegensignal")
         if st.get("ea_sl_price") is not None:
             debug_log(f"🛡️ MF Winkel: fester SL {round(st['ea_sl_price'], 6)} (gilt bis TP1)")
+    if cfg.get("entry_mode") == "winkel_kombi":
+        from winkel_kombi import wk_ladder
+        lad = wk_ladder(target, entry, size, cfg)
+        if lad:
+            debug_log(f"🎯 Winkel Kombi: TP1 {round(lad[0][0], 6)} ({lad[0][1]:g}% Teilverkauf), danach SL auf Einstieg - Rest läuft bis zum Gegensignal")
+        else:
+            debug_log("🎯 Winkel Kombi: kein TP1 (Wert 0) - Ausstieg über das Gegensignal")
+        if st.get("ea_sl_price") is not None:
+            debug_log(f"🛡️ Winkel Kombi: fester SL {round(st['ea_sl_price'], 6)} (gilt bis TP1)")
     if cfg.get("entry_mode") == "recovery_zones":
         from recoveryzones import rz_ladder, rz_zone_tp_on, rp_tp1, rz_sl_zone_on, rz_zone_sl, rp_sl_buf
         if rz_sl_zone_on(cfg):
