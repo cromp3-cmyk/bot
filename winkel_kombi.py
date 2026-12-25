@@ -46,6 +46,7 @@ def wk_params(cfg):
     p["tp1_usd"] = max(0.0, M._f(cfg, "wk_tp1_usd", 0.0))
     p["tp1_pct"] = max(1.0, min(100.0, M._f(cfg, "wk_tp1_pct", 50.0)))
     p["fast"] = M._on(cfg, "wk_fast", "false")
+    p["instant"] = M._on(cfg, "wk_instant", "false")
     p["direction"] = "both"
     return p
 
@@ -124,6 +125,8 @@ async def wk_step(symbol):
             st["wk_hb"] = now
             G.debug_log(f"⏸️ [{symbol}] Winkel Kombi pausiert (Bot nicht gestartet) - Stop und dann Start drücken")
         st["wk_last_ts"] = None
+        st["wk_dir"] = None
+        st["wk_inst_init"] = False
         _CACHE.pop(symbol, None)
         return
     p = wk_params(cfg)
@@ -131,6 +134,9 @@ async def wk_step(symbol):
     price = st.get("last_price")
     if st["position"] is not None:
         await G._ea_sl_tp(symbol, price)
+    if p["instant"]:
+        await _instant_step(symbol, st, cfg, p, rs, price, now)
+        return
     last = st.get("wk_last_ts")
     cache = _CACHE.get(symbol)
     ft = st.setdefault("wk_ft", 0.0)
@@ -176,6 +182,69 @@ async def wk_step(symbol):
         await G._ea_signal(symbol, tri, False, False, px, min(a_[i] for a_ in sg["act"]) if tri == "long" else max(a_[i] for a_ in sg["act"]), "Winkel Kombi")
 
 
+def _inst_eval(act, p, i, wk_dir):
+    """Signal auf der LAUFENDEN Kerze i (aktuelle Winkelwerte): 'long' / 'short' / None. wk_dir = Richtung des letzten Signals (1 / -1 / None)."""
+    d = p["deg"]
+    v = [a_[i] for a_ in act]
+    go_b = all(y > d for y in v)
+    go_s = all(y < -d for y in v)
+    if p["fast"]:
+        pv = [a_[i - 1] for a_ in act]
+        up = any(x <= 0 < y for x, y in zip(pv, v))
+        dn = any(x >= 0 > y for x, y in zip(pv, v))
+        go_b = go_b or (up and not dn)
+        go_s = go_s or (dn and not up)
+    if go_b and go_s:
+        return None
+    if go_b and wk_dir != 1:
+        return "long"
+    if go_s and wk_dir != -1:
+        return "short"
+    return None
+
+
+async def _instant_step(symbol, st, cfg, p, rs, price, now):
+    """'Signal schon in der Kerze': alle ~2 s werden die Winkel der LAUFENDEN Kerze berechnet; sobald die Bedingung erfuellt ist, wird sofort gehandelt
+    (nicht erst bei Kerzenschluss). Pro Richtung nur einmal (wk_dir), das Gegensignal dreht die Position."""
+    G = _g()
+    if now - st.get("wk_it", 0.0) < 2.0:
+        return
+    st["wk_it"] = now
+    from hosskombi import hk_fetch_vol
+    lv = await hk_fetch_vol(symbol, p["tf"], W._counts(p, 300), rs, cfg.get("binance_market_type", "spot"))
+    if not lv or len(lv) < 6:
+        return
+    g = tuple(list(x) for x in lv[:6])
+    n = len(g[4])
+    if n < W.w3_warm(p) + 3:
+        return
+    c = g[4]
+    age = (now * 1000 - g[0][-1]) / 1000
+    plausible = price is None or not c[-1] or abs(c[-1] - price) / price * 100 <= 2.0
+    if age > rs + 300 or not plausible:
+        return
+    sg = await asyncio.to_thread(wk_signals, g, p, None)
+    act = sg["act"]
+    i = n - 1
+    if not st.get("wk_inst_init"):
+        v = [a_[i] for a_ in act]
+        st["wk_dir"] = 1 if all(y > p["deg"] for y in v) else -1 if all(y < -p["deg"] for y in v) else None
+        st["wk_inst_init"] = True
+        st["wk_hb"] = now
+        G.debug_log(f"🟢 [{symbol}] Winkel Kombi gestartet ({p['tf']}, ab ±{p['deg']:g}°{', schneller Wechsel' if p['fast'] else ''}, Signal schon in der Kerze): wartet auf das nächste Signal")
+        return
+    tri = _inst_eval(act, p, i, st.get("wk_dir"))
+    if tri is None:
+        if now - st.get("wk_hb", 0.0) > 300:
+            st["wk_hb"] = now
+            G.debug_log(f"🟢 [{symbol}] Winkel Kombi läuft ({p['tf']}, in der Kerze): {W._angles_txt(sg, p, i)}, Position={st['position'] or 'flach'}")
+        return
+    st["wk_dir"] = 1 if tri == "long" else -1
+    px = price if price is not None else c[i]
+    G.debug_log(f"🧩 [{symbol}] Winkel Kombi (in der Kerze): {'alle aktiven Winkel grün' if tri == 'long' else 'alle aktiven Winkel rot'} -> {tri.upper()} @ {px} ({W._angles_txt(sg, p, i)})")
+    await G._ea_signal(symbol, tri, False, False, px, min(a_[i] for a_ in act) if tri == "long" else max(a_[i] for a_ in act), "Winkel Kombi")
+
+
 # ----------------------------------------------------------------------------
 # Backtest
 # ----------------------------------------------------------------------------
@@ -190,6 +259,7 @@ def _sim(bg, cfg, sg, start_i):
 def _rules(p):
     return (f"Winkel Kombi (wie das Hintergrund-Signal im Pine-Skript): BUY, sobald alle aktiven Winkel über +{p['deg']:g}° liegen, SELL, sobald alle unter -{p['deg']:g}° liegen; "
             f"das nächste Signal kommt erst beim Wechsel zur anderen Farbe, die Position dreht dann direkt. "
+            + ("Signal schon in der Kerze (live): der Backtest rechnet mit abgeschlossenen Kerzen, live wird sofort in der laufenden Kerze gehandelt, daher kann live häufiger und früher gehandelt werden. " if p["instant"] else "")
             + ("Schneller Wechsel an: die Position dreht schon, wenn der erste aktive Winkel die Farbe (Nulllinie) wechselt. " if p["fast"] else "")
             + (f"TP1 bei {p['tp1_usd']:g} $ Gewinn ({p['tp1_pct']:g} % Teilverkauf), danach SL des Rests auf den Einstieg. " if p["tp1_usd"] > 0 else "Kein TP1. ")
             + (f"Fester SL bei {p['sl_usd']:g} $ Verlust (gilt bis TP1). " if p["sl_usd"] > 0 else "Kein fester SL. "))
