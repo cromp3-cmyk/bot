@@ -1518,7 +1518,7 @@ def _ea_cfg(cfg):
     if cfg.get("entry_mode") == "winkel_kombi":      # Winkel Kombi: alle aktiven Winkel gruen = BUY, alle rot = SELL (Wechsel); optional TP1 (Teilprofit) -> SL auf Einstieg; optionaler fester SL
         c = dict(cfg)
         c.update({
-            "ea_resolution": cfg.get("wk_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("wk_sl_usd", 0), "ea_tp_usd": 0, "ea_tp_mode": "single",
+            "ea_resolution": cfg.get("wk_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("wk_sl_usd", 0), "ea_trail_usd": cfg.get("wk_trail_usd", 0), "ea_tp_usd": 0, "ea_tp_mode": "single",
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "false",
             "ea_exit_mode": "flip", "ea_direction": "both", "ea_stack": "false", "ea_max_entries": 1,
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
@@ -1585,6 +1585,7 @@ def _ea_params(cfg):
         "instant": str(cfg.get("ea_instant", "true")).lower() in ("1", "true", "yes", "on"),
         "ha": str(cfg.get("ea_heikin", "false")).lower() in ("1", "true", "yes", "on"),
         "always": al if al in ("off", "sl", "all") else "off",
+        "trail_usd": max(0.0, _fl(cfg, "ea_trail_usd", 0.0)),
         "sl_usd": max(0.0, _fl(cfg, "ea_sl_usd", 0.0)), "tp_usd": 0.0 if hk else max(0.0, _fl(cfg, "ea_tp_usd", 0.0)),
         "tp_mode": "single" if hk else (tm if tm in ("single", "partial") else "single"),
         "tp1_usd": max(0.0, _fl(cfg, "ea_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "ea_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "ea_tp3_usd", 15.0)),
@@ -1830,6 +1831,13 @@ def _ea_set_levels(st, cfg, target, price):
     size = st.get("total_coin_size") or 0
     p = _ea_params(cfg)
     st["ea_sl_price"], st["ea_tp_price"] = _gb_levels(target, entry, size, p)
+    st["ea_trail_dist"], st["ea_trail_best"] = None, entry
+    if p.get("trail_usd", 0) > 0 and size > 0:          # Trailing-SL: Abstand = trail_usd $ Verlust auf die ganze Position, folgt dem besten Kurs
+        st["ea_trail_dist"] = p["trail_usd"] / size
+        t0 = entry - st["ea_trail_dist"] if target == "long" else entry + st["ea_trail_dist"]
+        if _better(target, st["ea_sl_price"], t0):
+            st["ea_sl_price"] = t0
+        debug_log(f"🛡️ Trailing-SL: Abstand {round(st['ea_trail_dist'], 6)} ({p['trail_usd']:g} $ auf die Position), Start-SL {round(st['ea_sl_price'], 6)}")
     lad = _gb_ladder(target, entry, size, p)
     if cfg.get("entry_mode") == "ema_target":
         from ema_target import et_ladder
@@ -1917,6 +1925,13 @@ async def _ea_sl_tp(symbol, price):
         return
     p = _ea_params(cfg)
     nm = p['nm']
+    if st.get("ea_trail_dist"):
+        best_ = st.get("ea_trail_best") or price
+        best_ = max(best_, price) if pos == "long" else min(best_, price)
+        st["ea_trail_best"] = best_
+        cand_ = best_ - st["ea_trail_dist"] if pos == "long" else best_ + st["ea_trail_dist"]
+        if _better(pos, st.get("ea_sl_price"), cand_):
+            st["ea_sl_price"] = cand_
     sl, tp = st.get("ea_sl_price"), st.get("ea_tp_price")
     if sl is not None and ((pos == "long" and price <= sl) or (pos == "short" and price >= sl)):
         prot = st.get("ea_be")
@@ -2252,7 +2267,12 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
             if sl_b is not None:
                 sl = sl_b
         counts[direction] += 1
-        return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp, "n": 1,
+        tdist = (p["trail_usd"] / size) if p.get("trail_usd", 0) > 0 and size > 0 else None
+        if tdist:
+            t0 = price - tdist if direction == "long" else price + tdist
+            if _better(direction, sl, t0):
+                sl = t0
+        return {"dir": direction, "entry": price, "size": size, "entry_i": i, "sl": sl, "tp": tp, "n": 1, "tdist": tdist, "best": price,
                 "tps": (lv_fn(direction, price, i) if lv_fn else _gb_ladder(direction, price, size, p)), "done": 0, "prot": False,
                 "half": (half_fn(direction, price, i) if half_fn else None)}
 
@@ -2303,6 +2323,11 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                 opp = "short" if d == "long" else "long"
                 if p["always"] == "all" and _ea_allowed(opp, p):
                     position = open_pos(opp, tp, i)
+            if position is not None and position["entry_i"] < i and position.get("tdist"):         # Trailing-SL: folgt dem besten Kurs, wirkt ab der naechsten Kerze
+                position["best"] = max(position["best"], h[i]) if d == "long" else min(position["best"], l[i])
+                cand_ = position["best"] - position["tdist"] if d == "long" else position["best"] + position["tdist"]
+                if _better(d, position["sl"], cand_):
+                    position["sl"] = cand_
             if position is not None and position["entry_i"] < i and p["be_usd"] > 0 and not position["prot"]:
                 move = p["be_usd"] / position["size"]
                 if (d == "long" and h[i] - position["entry"] >= move) or (d == "short" and position["entry"] - l[i] >= move):

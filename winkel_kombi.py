@@ -19,14 +19,14 @@ import time
 import mf_winkel as M
 import winkel3 as W
 
-WK_STEP = {"deg": 2.0, "tp1_usd": 0.5, "sl_usd": 0.5}
+WK_STEP = {"deg": 2.0, "tp1_usd": 0.5, "sl_usd": 0.5, "trail_usd": 0.5}
 WK_MC_PARAMS = {
     "lookback": ("wk_lookback", int, 0), "factor": ("wk_factor", float, 1), "smooth": ("wk_smooth", int, 0), "deg": ("wk_deg", float, 0),
-    "tp1_usd": ("wk_tp1_usd", float, 2), "sl_usd": ("wk_sl_usd", float, 2), "combo": ("wk_combo", str, 0),
+    "tp1_usd": ("wk_tp1_usd", float, 2), "sl_usd": ("wk_sl_usd", float, 2), "trail_usd": ("wk_trail_usd", float, 2), "combo": ("wk_combo", str, 0),
 }
 _ANG = ("mf", "wa", "st", "ema")
 COMBOS = ["+".join(c_) for r_ in range(len(_ANG), 0, -1) for c_ in itertools.combinations(_ANG, r_)]     # alle 15 Kombinationen der 4 Winkel
-_ZERO_OK = ("deg", "tp1_usd", "sl_usd")
+_ZERO_OK = ("deg", "tp1_usd", "sl_usd", "trail_usd")
 
 
 def _g():
@@ -47,6 +47,7 @@ def wk_params(cfg):
     p = W.w3_params(_w3c(cfg))
     p["tp1_usd"] = max(0.0, M._f(cfg, "wk_tp1_usd", 0.0))
     p["tp1_pct"] = max(1.0, min(100.0, M._f(cfg, "wk_tp1_pct", 50.0)))
+    p["trail_usd"] = max(0.0, M._f(cfg, "wk_trail_usd", 0.0))
     p["fast"] = M._on(cfg, "wk_fast", "false")
     p["instant"] = M._on(cfg, "wk_instant", "false")
     p["direction"] = "both"
@@ -264,7 +265,8 @@ def _rules(p):
             + ("Signal schon in der Kerze (live): der Backtest rechnet mit abgeschlossenen Kerzen, live wird sofort in der laufenden Kerze gehandelt, daher kann live häufiger und früher gehandelt werden. " if p["instant"] else "")
             + ("Schneller Wechsel an: die Position dreht schon, wenn der erste aktive Winkel die Farbe (Nulllinie) wechselt. " if p["fast"] else "")
             + (f"TP1 bei {p['tp1_usd']:g} $ Gewinn ({p['tp1_pct']:g} % Teilverkauf), danach SL des Rests auf den Einstieg. " if p["tp1_usd"] > 0 else "Kein TP1. ")
-            + (f"Fester SL bei {p['sl_usd']:g} $ Verlust (gilt bis TP1). " if p["sl_usd"] > 0 else "Kein fester SL. "))
+            + (f"Fester SL bei {p['sl_usd']:g} $ Verlust (gilt bis TP1). " if p["sl_usd"] > 0 else "Kein fester SL. ")
+            + (f"Trailing-SL: folgt dem besten Kurs im Abstand von {p['trail_usd']:g} $ (auf die ganze Position), wird nie zurückgenommen. " if p["trail_usd"] > 0 else ""))
 
 
 async def run_wk_backtest(symbol, cfg, days, exclude_top_n=1):
@@ -296,48 +298,46 @@ async def run_wk_backtest(symbol, cfg, days, exclude_top_n=1):
 # Chart (Dashboard)
 # ----------------------------------------------------------------------------
 def _visual(ts, h, l, c, sg, start_i, cfg, p):
-    """Positionen nachzeichnen: Einstieg, TP1 (Teilverkauf), SL auf Einstieg nach TP1, fester SL, Wechsel beim Gegensignal. -> (Boxen, Marker)"""
+    """Positionen nachzeichnen. Nur: BUY, SELL, SL (fester oder Trailing-SL, auch SL auf Einstieg nach TP1) und TP1. -> ([], Marker)"""
     margin, lev = float(cfg.get("margin", 100)), float(cfg.get("leverage", 10))
-    boxes, marks = [], []
+    marks = []
     pos = None
     m = len(c)
-
-    def box(i):
-        boxes.append({"t1": ts[pos["i"]] // 1000, "t2": ts[i] // 1000, "entry": pos["e"], "sl": pos["sl"], "tp": pos["tp1"], "tp2": None, "kind": pos["name"], "result": ""})
-
-    def close(i, px, txt):
-        nonlocal pos
-        pnl = (px - pos["e"]) * pos["d"]
-        box(i)
-        marks.append({"time": ts[i] // 1000, "kind": "bk_tp" if pnl > 0 or (pos["hit"] and txt != "✕ SL") else "bk_sl", "dir": pos["name"], "price": px, "text": txt})
-        pos = None
-
     for i in range(max(start_i, 1), m):
         if pos is not None and i > pos["i"]:
             d1 = pos["d"]
             if pos["sl"] is not None and ((l[i] <= pos["sl"]) if d1 == 1 else (h[i] >= pos["sl"])):
-                close(i, pos["sl"], "✕ SL")
-            elif not pos["hit"] and pos["tp1"] is not None and ((h[i] >= pos["tp1"]) if d1 == 1 else (l[i] <= pos["tp1"])):
-                marks.append({"time": ts[i] // 1000, "kind": "bk_tp", "dir": pos["name"], "price": pos["tp1"], "text": f"TP1 {p['tp1_pct']:g}%"})
-                if p["tp1_pct"] >= 99.5:
-                    close(i, pos["tp1"], "TP1 100%")
-                else:
-                    pos["hit"], pos["sl"] = True, pos["e"]
+                marks.append({"time": ts[i] // 1000, "kind": "bk_sl", "dir": pos["name"], "price": pos["sl"], "text": "SL"})
+                pos = None
+            else:
+                if not pos["hit"] and pos["tp1"] is not None and ((h[i] >= pos["tp1"]) if d1 == 1 else (l[i] <= pos["tp1"])):
+                    marks.append({"time": ts[i] // 1000, "kind": "bk_tp", "dir": pos["name"], "price": pos["tp1"], "text": f"TP1 {p['tp1_pct']:g}%"})
+                    if p["tp1_pct"] >= 99.5:
+                        pos = None
+                    else:
+                        pos["hit"] = True
+                        if pos["sl"] is None or (pos["e"] > pos["sl"] if d1 == 1 else pos["e"] < pos["sl"]):
+                            pos["sl"] = pos["e"]
+                if pos is not None and pos["td"]:
+                    pos["best"] = max(pos["best"], h[i]) if d1 == 1 else min(pos["best"], l[i])
+                    cand = pos["best"] - d1 * pos["td"]
+                    if pos["sl"] is None or (cand > pos["sl"] if d1 == 1 else cand < pos["sl"]):
+                        pos["sl"] = cand
         if sg["buy"][i] or sg["sell"][i]:
             name = "long" if sg["buy"][i] else "short"
-            if pos is not None and pos["name"] != name:
-                close(i, c[i], "Wechsel")
-            if pos is None:
-                size = (margin * lev) / c[i]
-                d1 = 1 if name == "long" else -1
-                pos = {"name": name, "d": d1, "e": c[i], "i": i, "hit": False,
-                       "sl": (c[i] - d1 * p["sl_usd"] / size) if p["sl_usd"] > 0 else None,
-                       "tp1": (c[i] + d1 * p["tp1_usd"] / size) if p["tp1_usd"] > 0 else None}
-                ang = min(a_[i] for a_ in sg["act"]) if name == "long" else max(a_[i] for a_ in sg["act"])
-                marks.append({"time": ts[i] // 1000, "kind": name, "price": c[i], "text": f"{'▲ LONG' if name == 'long' else '▼ SHORT'} {ang:.0f}°"})
-    if pos is not None:
-        box(m - 1)
-    return boxes, marks
+            if pos is not None and pos["name"] == name:
+                continue
+            pos = None
+            size = (margin * lev) / c[i]
+            d1 = 1 if name == "long" else -1
+            sl = (c[i] - d1 * p["sl_usd"] / size) if p["sl_usd"] > 0 else None
+            td = (p["trail_usd"] / size) if p["trail_usd"] > 0 else None
+            if td and (sl is None or (c[i] - d1 * td > sl if d1 == 1 else c[i] - d1 * td < sl)):
+                sl = c[i] - d1 * td
+            pos = {"name": name, "d": d1, "e": c[i], "i": i, "hit": False, "sl": sl, "td": td, "best": c[i],
+                   "tp1": (c[i] + d1 * p["tp1_usd"] / size) if p["tp1_usd"] > 0 else None}
+            marks.append({"time": ts[i] // 1000, "kind": name, "price": c[i], "text": "BUY" if name == "long" else "SELL"})
+    return [], marks
 
 
 async def wk_chart_payload(symbol, cfg, tf):
