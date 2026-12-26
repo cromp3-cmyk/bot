@@ -149,6 +149,7 @@ async def wk_step(symbol):
             G.debug_log(f"⏸️ [{symbol}] Winkel Kombi pausiert (Bot nicht gestartet) - Stop und dann Start drücken")
         st["wk_last_ts"] = None
         st["wk_dir"] = None
+        st["wk_last_sig"] = None
         st["wk_inst_init"] = False
         _CACHE.pop(symbol, None)
         return
@@ -194,7 +195,9 @@ async def wk_step(symbol):
     st["wk_last_ts"] = ts[-1]
     if first:
         st["wk_hb"] = now
-        G.debug_log(f"🟢 [{symbol}] Winkel Kombi gestartet ({p['tf']}, ab ±{p['deg']:g}°{', schneller Wechsel' if p['fast'] else ''}): wartet auf das nächste Signal")
+        lj = next((j for j in range(len(ts) - 1, -1, -1) if sg["buy"][j] or sg["sell"][j]), None)
+        st["wk_last_sig"] = None if lj is None else ("long" if sg["buy"][lj] else "short")      # Richtung des zuletzt gelaufenen Signals: danach darf nur das GEGENsignal kommen
+        G.debug_log(f"🟢 [{symbol}] Winkel Kombi gestartet ({p['tf']}, ab ±{p['deg']:g}°{', schneller Wechsel' if p['fast'] else ''}): wartet auf das nächste Signal (letztes Signal: {st['wk_last_sig'] or 'keins'})")
         return
     if rs >= 60 or now - st.get("wk_cl", 0.0) >= 60:         # Pruefzeile: die Winkel der gerade abgeschlossenen Kerze (zum Vergleich mit dem TradingView-Dashboard)
         st["wk_cl"] = now
@@ -203,8 +206,14 @@ async def wk_step(symbol):
         tri = "long" if sg["buy"][i] else "short" if sg["sell"][i] else None
         if tri is None:
             continue
+        if tri == st.get("wk_last_sig"):                      # nach BUY nur SELL, nach SELL nur BUY - gleiche Richtung nie noch einmal
+            G.debug_log(f"⛔ [{symbol}] Winkel Kombi: {tri.upper()}-Signal ignoriert (letztes Signal war schon {tri.upper()})")
+            continue
+        st["wk_last_sig"] = tri
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
-        G.debug_log(f"🧩 [{symbol}] Winkel Kombi: {'alle aktiven Winkel grün' if tri == 'long' else 'alle aktiven Winkel rot'} -> {tri.upper()} @ {px} ({W._angles_txt(sg, p, i)})")
+        pj = next((j for j in range(i - 1, -1, -1) if sg["buy"][j] or sg["sell"][j]), None)
+        prev = f"davor letztes Signal: {'BUY' if sg['buy'][pj] else 'SELL'} {_utc(ts[pj])} UTC" if pj is not None else "davor kein Signal im Datenfenster"
+        G.debug_log(f"🧩 [{symbol}] Winkel Kombi: {'alle aktiven Winkel grün' if tri == 'long' else 'alle aktiven Winkel rot'} -> {tri.upper()} @ {px} ({W._angles_txt(sg, p, i)}) | ab ±{p['deg']:g}°, Heikin {'an' if p.get('heikin') else 'aus'}, {len(ts)} Kerzen, {prev}")
         await G._ea_signal(symbol, tri, False, False, px, min(a_[i] for a_ in sg["act"]) if tri == "long" else max(a_[i] for a_ in sg["act"]), "Winkel Kombi")
 
 
@@ -254,7 +263,8 @@ async def _instant_step(symbol, st, cfg, p, rs, price, now):
     i = n - 1
     if not st.get("wk_inst_init"):
         v = [a_[i] for a_ in act]
-        st["wk_dir"] = 1 if all(y > p["deg"] for y in v) else -1 if all(y < -p["deg"] for y in v) else None
+        lj = next((j for j in range(n - 1, -1, -1) if sg["buy"][j] or sg["sell"][j]), None)
+        st["wk_dir"] = (1 if sg["buy"][lj] else -1) if lj is not None else (1 if all(y > p["deg"] for y in v) else -1 if all(y < -p["deg"] for y in v) else None)
         st["wk_inst_init"] = True
         st["wk_hb"] = now
         G.debug_log(f"🟢 [{symbol}] Winkel Kombi gestartet ({p['tf']}, ab ±{p['deg']:g}°{', schneller Wechsel' if p['fast'] else ''}, Signal schon in der Kerze): wartet auf das nächste Signal")
