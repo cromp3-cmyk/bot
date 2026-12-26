@@ -5624,6 +5624,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <table style="margin-bottom:12px;">
     <thead><tr><th>Variieren</th><th>Wert</th><th>von</th><th>bis</th></tr></thead>
     <tbody>
+    <tr><td><input type="checkbox" id="wkmc-on-combo" checked></td><td>Alle Winkel-Kombinationen (15: Moneyflow, Wellenanker, Stochastic, 9-EMA in jeder Auswahl)</td>
+      <td><input type="hidden" id="wkmc-min-combo" value="0">alle</td>
+      <td><input type="hidden" id="wkmc-max-combo" value="0"></td></tr>
     <tr><td><input type="checkbox" id="wkmc-on-lookback" checked></td><td>Winkel über X Kerzen</td>
       <td><input type="number" step="any" id="wkmc-min-lookback" value="2" style="width:80px;"></td>
       <td><input type="number" step="any" id="wkmc-max-lookback" value="6" style="width:80px;"></td></tr>
@@ -8578,7 +8581,7 @@ document.getElementById('btn-w3-mc').addEventListener('click', async () => {
   }
   if (sweepSymbol === currentSymbol) btn.disabled = false;
 });
-const WK_MC_PARAMS = [["lookback", "wk_lookback", "Winkel über X Kerzen"], ["factor", "wk_factor", "Winkel-Skalierung"], ["smooth", "wk_smooth", "Winkel-Glättung"], ["deg", "wk_deg", "Grad"], ["tp1_usd", "wk_tp1_usd", "TP1 $"], ["sl_usd", "wk_sl_usd", "SL $"]];
+const WK_MC_PARAMS = [["lookback", "wk_lookback", "Winkel über X Kerzen"], ["factor", "wk_factor", "Winkel-Skalierung"], ["smooth", "wk_smooth", "Winkel-Glättung"], ["deg", "wk_deg", "Grad"], ["tp1_usd", "wk_tp1_usd", "TP1 $"], ["sl_usd", "wk_sl_usd", "SL $"], ["combo", "wk_combo", "Winkel-Kombination"]];
 window.wkMcData = {lowdd: [], robust: [], top: [], worst: []};
 window.wkMcVaried = [];
 const wkMcHead = (withRatio) => WK_MC_PARAMS.filter(p => window.wkMcVaried.includes(p[1])).map(p => `<th class="sortable" data-key="${p[1]}">${p[2]} ⇅</th>`).join('')
@@ -8587,7 +8590,9 @@ const wkMcHead = (withRatio) => WK_MC_PARAMS.filter(p => window.wkMcVaried.inclu
 const wkMcRowHtml = (r) => {
   const vk = WK_MC_PARAMS.filter(p => window.wkMcVaried.includes(p[1])).map(p => p[1]);
   const apply = {}; vk.forEach(k => { apply[k] = r[k]; });
-  return `<tr>${vk.map(k => `<td>${r[k]}</td>`).join('')}
+  const cname = {mf: 'Moneyflow', wa: 'Wellenanker', st: 'Stochastic', ema: 'EMA'};
+  if (r.wk_combo) { ['mf', 'wa', 'st', 'ema'].forEach(a => { apply['wk_use_' + a] = r.wk_combo.split('+').includes(a) ? 'true' : 'false'; }); delete apply.wk_combo; }
+  return `<tr>${vk.map(k => `<td>${k === 'wk_combo' ? String(r[k]).split('+').map(a => cname[a]).join(' + ') : r[k]}</td>`).join('')}
     <td>${r.trades}</td><td>${r.win_rate_pct}%</td>
     <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
     <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>

@@ -22,8 +22,10 @@ import winkel3 as W
 WK_STEP = {"deg": 2.0, "tp1_usd": 0.5, "sl_usd": 0.5}
 WK_MC_PARAMS = {
     "lookback": ("wk_lookback", int, 0), "factor": ("wk_factor", float, 1), "smooth": ("wk_smooth", int, 0), "deg": ("wk_deg", float, 0),
-    "tp1_usd": ("wk_tp1_usd", float, 2), "sl_usd": ("wk_sl_usd", float, 2),
+    "tp1_usd": ("wk_tp1_usd", float, 2), "sl_usd": ("wk_sl_usd", float, 2), "combo": ("wk_combo", str, 0),
 }
+_ANG = ("mf", "wa", "st", "ema")
+COMBOS = ["+".join(c_) for r_ in range(len(_ANG), 0, -1) for c_ in itertools.combinations(_ANG, r_)]     # alle 15 Kombinationen der 4 Winkel
 _ZERO_OK = ("deg", "tp1_usd", "sl_usd")
 
 
@@ -367,12 +369,18 @@ async def wk_chart_payload(symbol, cfg, tf):
 def _apply(cfg, over):
     c2 = dict(cfg)
     for k, v in over.items():
-        c2[WK_MC_PARAMS[k][0]] = v
+        if k == "combo":
+            for a_ in _ANG:
+                c2["wk_use_" + a_] = "true" if a_ in str(v).split("+") else "false"
+        else:
+            c2[WK_MC_PARAMS[k][0]] = v
     return c2
 
 
 def _row(over, stt, tr, te):
     out = {WK_MC_PARAMS[k][0]: over.get(k) for k in WK_MC_PARAMS}
+    if "combo" in over:
+        out["wk_combo"] = over["combo"]
     out.update({"trades": stt["trades"], "win_rate_pct": stt["win_rate_pct"], "total_pnl_usd": stt["total_pnl_usd"],
                 "total_pnl_excl_top_n_usd": stt["total_pnl_excl_top_n_usd"], "max_drawdown_usd": stt["max_drawdown_usd"],
                 "pnl_train": tr["total_pnl_usd"], "pnl_test": te["total_pnl_usd"], "trades_test": te["trades"]})
@@ -413,6 +421,9 @@ async def run_wk_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
         for k, (a, b_) in vary.items():
             if k not in WK_MC_PARAMS:
                 return {"error": f"Unbekannter Wert '{k}'."}
+            if k == "combo":
+                ranges[k] = (0, 0)
+                continue
             typ = WK_MC_PARAMS[k][1]
             lo, hi = sorted((typ(a), typ(b_)))
             if (k in _ZERO_OK and lo < 0) or (k not in _ZERO_OK and lo <= 0):
@@ -425,7 +436,7 @@ async def run_wk_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
     except (TypeError, ValueError):
         return {"error": "Ungültige Bereiche für die Parameter."}
     bp = wk_params(cfg)
-    wcfg = dict(cfg, wk_lookback=int(ranges["lookback"][1]) if "lookback" in ranges else bp["lookback"],
+    wcfg = dict(cfg, **({"wk_use_mf": "true", "wk_use_wa": "true", "wk_use_st": "true", "wk_use_ema": "true"} if "combo" in ranges else {}), wk_lookback=int(ranges["lookback"][1]) if "lookback" in ranges else bp["lookback"],
                 wk_smooth=int(ranges["smooth"][1]) if "smooth" in ranges else bp["smooth"])
     wp = wk_params(wcfg)
     bg, _b4, err, note = await M._load(symbol, W._mwc(_w3c(wcfg)), wp, days)
@@ -443,7 +454,9 @@ async def run_wk_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
     for k in keys:
         lo, hi = ranges[k]
         typ, dec = WK_MC_PARAMS[k][1], WK_MC_PARAMS[k][2]
-        if typ is int:
+        if k == "combo":
+            vals = list(COMBOS)
+        elif typ is int:
             vals = list(range(lo, hi + 1))
         else:
             step = WK_STEP.get(k, 10 ** -dec)
