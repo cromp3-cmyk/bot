@@ -11,6 +11,7 @@ optional "Schneller Wechsel" (Position dreht schon, wenn der ERSTE Winkel die Fa
 Die Positionsverwaltung laeuft ueber die gemeinsame EMA-Winkel-Engine aus greenblock.py (exit_mode "flip").
 """
 import asyncio
+import datetime
 import itertools
 import math
 import random
@@ -48,6 +49,7 @@ def wk_params(cfg):
     p["tp1_usd"] = max(0.0, M._f(cfg, "wk_tp1_usd", 0.0))
     p["tp1_pct"] = max(1.0, min(100.0, M._f(cfg, "wk_tp1_pct", 50.0)))
     p["trail_usd"] = max(0.0, M._f(cfg, "wk_trail_usd", 0.0))
+    p["heikin"] = M._on(cfg, "wk_heikin", "false")
     p["fast"] = M._on(cfg, "wk_fast", "false")
     p["instant"] = M._on(cfg, "wk_instant", "false")
     p["direction"] = "both"
@@ -63,9 +65,23 @@ def wk_ladder(direction, entry, size, cfg):
     return [(entry + sgn * p["tp1_usd"] / size, p["tp1_pct"])]
 
 
+def heikin_ashi(bg):
+    """Heikin-Ashi-Kerzen (ts, o, h, l, c, v): c = (o+h+l+c)/4, o = Mittel aus Open und Close der Vor-Kerze (erste: (o+c)/2), h/l = Extrem aus h/l, o, c. Volumen bleibt."""
+    ts, o, h, l, c = bg[0], bg[1], bg[2], bg[3], bg[4]
+    n = len(c)
+    ho, hh, hl, hc = [0.0] * n, [0.0] * n, [0.0] * n, [0.0] * n
+    for i in range(n):
+        hc[i] = (o[i] + h[i] + l[i] + c[i]) / 4.0
+        ho[i] = (o[i] + c[i]) / 2.0 if i == 0 else (ho[i - 1] + hc[i - 1]) / 2.0
+        hh[i] = max(h[i], ho[i], hc[i])
+        hl[i] = min(l[i], ho[i], hc[i])
+    return (ts, ho, hh, hl, hc) + tuple(bg[5:])
+
+
 def wk_signals(bg, p, cache=None):
-    """Pine-Hintergrund-Signal; mit 'Schneller Wechsel' dreht die Position schon, wenn der erste Winkel die Nulllinie (Farbe) wechselt."""
-    sg = W.w3_signals(bg, p, cache)
+    """Pine-Hintergrund-Signal; mit 'Schneller Wechsel' dreht die Position schon, wenn der erste Winkel die Nulllinie (Farbe) wechselt.
+    Mit Heikin Ashi werden alle Winkel auf Heikin-Ashi-Kerzen gerechnet (wie ein Heikin-Ashi-Chart in TradingView), gehandelt wird zu den echten Preisen."""
+    sg = W.w3_signals(heikin_ashi(bg) if p.get("heikin") else bg, p, cache)
     if not p["fast"]:
         return sg
     act = sg["act"]
@@ -100,6 +116,10 @@ _AUTO = {"t": {}, "next": 0.0}
 
 def _key(cfg):
     return tuple(sorted((k_, str(v_)) for k_, v_ in cfg.items() if k_.startswith("wk_")))
+
+
+def _utc(ms):
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%d.%m. %H:%M:%S")
 
 
 def _txt(p):
@@ -176,6 +196,9 @@ async def wk_step(symbol):
         st["wk_hb"] = now
         G.debug_log(f"🟢 [{symbol}] Winkel Kombi gestartet ({p['tf']}, ab ±{p['deg']:g}°{', schneller Wechsel' if p['fast'] else ''}): wartet auf das nächste Signal")
         return
+    if rs >= 60 or now - st.get("wk_cl", 0.0) >= 60:         # Pruefzeile: die Winkel der gerade abgeschlossenen Kerze (zum Vergleich mit dem TradingView-Dashboard)
+        st["wk_cl"] = now
+        G.debug_log(f"📐 [{symbol}] Winkel Kombi {p['tf']}-Kerze {_utc(ts[-1])} UTC (Schlusskurs {c[-1]}): {W._angles_txt(sg, p, -1)}")
     for i in new_idx:
         tri = "long" if sg["buy"][i] else "short" if sg["sell"][i] else None
         if tri is None:
@@ -263,6 +286,7 @@ def _rules(p):
     return (f"Winkel Kombi (wie das Hintergrund-Signal im Pine-Skript): BUY, sobald alle aktiven Winkel über +{p['deg']:g}° liegen, SELL, sobald alle unter -{p['deg']:g}° liegen; "
             f"das nächste Signal kommt erst beim Wechsel zur anderen Farbe, die Position dreht dann direkt. "
             + ("Signal schon in der Kerze (live): der Backtest rechnet mit abgeschlossenen Kerzen, live wird sofort in der laufenden Kerze gehandelt, daher kann live häufiger und früher gehandelt werden. " if p["instant"] else "")
+            + ("Heikin-Ashi-Kerzen: Die Winkel werden auf Heikin-Ashi-Kerzen gerechnet, Ein- und Ausstiege laufen zu den echten Kursen. " if p["heikin"] else "")
             + ("Schneller Wechsel an: die Position dreht schon, wenn der erste aktive Winkel die Farbe (Nulllinie) wechselt. " if p["fast"] else "")
             + (f"TP1 bei {p['tp1_usd']:g} $ Gewinn ({p['tp1_pct']:g} % Teilverkauf), danach SL des Rests auf den Einstieg. " if p["tp1_usd"] > 0 else "Kein TP1. ")
             + (f"Fester SL bei {p['sl_usd']:g} $ Verlust (gilt bis TP1). " if p["sl_usd"] > 0 else "Kein fester SL. ")
