@@ -1518,7 +1518,7 @@ def _ea_cfg(cfg):
     if cfg.get("entry_mode") == "winkel_kombi":      # Winkel Kombi: alle aktiven Winkel gruen = BUY, alle rot = SELL (Wechsel); optional TP1 (Teilprofit) -> SL auf Einstieg; optionaler fester SL
         c = dict(cfg)
         c.update({
-            "ea_resolution": cfg.get("wk_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("wk_sl_usd", 0), "ea_trail_usd": cfg.get("wk_trail_usd", 0), "ea_tp_usd": 0, "ea_tp_mode": "single",
+            "ea_resolution": cfg.get("wk_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("wk_sl_usd", 0), "ea_trail_usd": cfg.get("wk_trail_usd", 0), "ea_stall_bars": cfg.get("wk_stall_bars", 0), "ea_tp_usd": 0, "ea_tp_mode": "single",
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": "true", "ea_sl_to_tp1_on_tp2": "false",
             "ea_exit_mode": "flip", "ea_direction": "both", "ea_stack": "false", "ea_max_entries": 1,
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false",
@@ -1586,6 +1586,7 @@ def _ea_params(cfg):
         "ha": str(cfg.get("ea_heikin", "false")).lower() in ("1", "true", "yes", "on"),
         "always": al if al in ("off", "sl", "all") else "off",
         "trail_usd": max(0.0, _fl(cfg, "ea_trail_usd", 0.0)),
+        "stall_bars": max(0, int(_fl(cfg, "ea_stall_bars", 0))),
         "sl_usd": max(0.0, _fl(cfg, "ea_sl_usd", 0.0)), "tp_usd": 0.0 if hk else max(0.0, _fl(cfg, "ea_tp_usd", 0.0)),
         "tp_mode": "single" if hk else (tm if tm in ("single", "partial") else "single"),
         "tp1_usd": max(0.0, _fl(cfg, "ea_tp1_usd", 5.0)), "tp2_usd": max(0.0, _fl(cfg, "ea_tp2_usd", 10.0)), "tp3_usd": max(0.0, _fl(cfg, "ea_tp3_usd", 15.0)),
@@ -1866,6 +1867,8 @@ def _ea_set_levels(st, cfg, target, price):
             debug_log("🎯 Winkel Kombi: kein TP1 (Wert 0) - Ausstieg über das Gegensignal")
         if st.get("ea_sl_price") is not None:
             debug_log(f"🛡️ Winkel Kombi: fester SL {round(st['ea_sl_price'], 6)} (gilt bis TP1)")
+        from winkel_kombi import wk_stall_arm
+        wk_stall_arm(st, cfg)
     if cfg.get("entry_mode") == "recovery_zones":
         from recoveryzones import rz_ladder, rz_zone_tp_on, rp_tp1, rz_sl_zone_on, rz_zone_sl, rp_sl_buf
         if rz_sl_zone_on(cfg):
@@ -2348,6 +2351,11 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                         position["be_armed"] = False
                         if _better(d, position["sl"], nb):
                             position["sl"], position["prot"] = nb, "be"
+        if position is not None and p.get("stall_bars", 0) > 0 and i - position["entry_i"] == p["stall_bars"] and position["done"] == 0:
+            d_, e_ = position["dir"], position["entry"]          # Zeit-Stopp: nach N Kerzen nicht ueber dem Einstieg (in Richtung) -> zum Schlusskurs raus
+            if (c[i] <= e_) if d_ == "long" else (c[i] >= e_):
+                _bt_close_x(trades, d_, e_, c[i], position["size"], i, position["entry_i"], "EA-ZEIT", ts=ts)
+                position = None
         tri = None if (buy[i] and sell[i]) else "long" if buy[i] else "short" if sell[i] else None
         price = entry_px[i] if (entry_px is not None and entry_px[i] is not None and tri is not None) else c[i]
         if tri is not None:             # "Immer nur Wechsel" wie im Pine-Script
