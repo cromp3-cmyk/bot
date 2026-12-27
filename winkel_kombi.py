@@ -25,13 +25,88 @@ WK_MC_PARAMS = {
     "lookback": ("wk_lookback", int, 0), "factor": ("wk_factor", float, 1), "smooth": ("wk_smooth", int, 0), "deg": ("wk_deg", float, 0),
     "tp1_usd": ("wk_tp1_usd", float, 2), "sl_usd": ("wk_sl_usd", float, 2), "trail_usd": ("wk_trail_usd", float, 2), "combo": ("wk_combo", str, 0),
 }
-_ANG = ("mf", "wa", "st", "ema")
-COMBOS = ["+".join(c_) for r_ in range(len(_ANG), 0, -1) for c_ in itertools.combinations(_ANG, r_)]     # alle 15 Kombinationen der 4 Winkel
+_ANG = ("mf", "wa", "st", "ema", "sq")
+_BASE = ("mf", "wa", "st", "ema")
+_SQ_NAME = "Squeeze Momentum"
+
+
+def _combos(use_sq):
+    """Alle Kombinationen: 15 ohne, 31 mit dem Squeeze-Momentum-Winkel."""
+    a = _ANG if use_sq else _BASE
+    return ["+".join(c_) for r_ in range(len(a), 0, -1) for c_ in itertools.combinations(a, r_)]
+
+
+COMBOS = _combos(False)
 _ZERO_OK = ("deg", "tp1_usd", "sl_usd", "trail_usd")
 
 
 def _g():
     return M._g()
+
+
+def _keys(p):
+    """Aktive Winkel (Reihenfolge wie im Pine-Dashboard, Squeeze zuletzt)."""
+    return [k for k in _BASE if p["use_" + k]] + (["sq"] if p.get("use_sq") else [])
+
+
+def _warm(p):
+    base_on = any(p["use_" + k] for k in _BASE)
+    ws = [W.w3_warm(p if base_on else dict(p, use_ema=True))]
+    if p.get("use_sq"):
+        ws.append(2 * p["sq_len"] + 13 + 110 + p["lookback"] + 6 * p["smooth"])
+    return max(ws)
+
+
+def _counts(p, n1):
+    return _warm(p) + n1 + 5
+
+
+def _atxt(sg, p, i):
+    nm = dict(W._NAMES, sq="Squeeze")
+    return ", ".join(f"{nm[k]} {sg['a_' + k][i]:.0f}°" for k in _keys(p))
+
+
+def _sq_angle(bg, p, cache):
+    """LazyBear Squeeze Momentum: val = linreg(close - avg(avg(highest(high,L), lowest(low,L)), sma(close,L)), L, 0); Winkel wie Pine f_winkel."""
+    L, lb, fa, sm = p["sq_len"], p["lookback"], p["factor"], p["smooth"]
+    k1 = ("q", "m", L)
+    if cache is not None and k1 in cache:
+        m = cache[k1]
+    else:
+        h, l, c = bg[2], bg[3], bg[4]
+        n = len(c)
+        x = [0.0] * n
+        for i in range(L - 1, n):
+            hh = max(h[i - L + 1:i + 1])
+            ll = min(l[i - L + 1:i + 1])
+            sc = sum(c[i - L + 1:i + 1]) / L
+            x[i] = c[i] - ((hh + ll) / 2.0 + sc) / 2.0
+        sj = L * (L - 1) / 2.0
+        sjj = (L - 1) * L * (2 * L - 1) / 6.0
+        den = L * sjj - sj * sj
+        m = [0.0] * n
+        for i in range(2 * L - 2, n):
+            w_ = x[i - L + 1:i + 1]
+            sy = sum(w_)
+            sjy = sum(j * y for j, y in enumerate(w_))
+            sl = (L * sjy - sj * sy) / den
+            m[i] = (sy - sl * sj) / L + sl * (L - 1)
+        if cache is not None:
+            cache[k1] = m
+    Lv = 2 * L - 1
+    k2 = ("q", "g", L, lb, fa, sm)
+    if cache is not None and k2 in cache:
+        return cache[k2]
+    atr, first = M._atr_series(m, Lv)
+    w = M._w_series(m, atr, first, Lv, lb, fa)
+    al = 2.0 / (sm + 1.0)
+    wg, prev = [0.0] * len(w), None
+    for i, x_ in enumerate(w):
+        prev = x_ if prev is None else al * x_ + (1 - al) * prev
+        wg[i] = prev
+    if cache is not None:
+        cache[k2] = wg
+    return wg
 
 
 def _w3c(cfg):
@@ -49,6 +124,11 @@ def wk_params(cfg):
     p["tp1_usd"] = max(0.0, M._f(cfg, "wk_tp1_usd", 0.0))
     p["tp1_pct"] = max(1.0, min(100.0, M._f(cfg, "wk_tp1_pct", 50.0)))
     p["trail_usd"] = max(0.0, M._f(cfg, "wk_trail_usd", 0.0))
+    p["use_sq"] = M._on(cfg, "wk_use_sq", "false")
+    p["sq_len"] = max(2, min(200, int(M._f(cfg, "wk_sq_len", 20))))
+    if p["use_sq"]:         # nur Squeeze gewaehlt: die Basis-Winkel bleiben aus (w3_params wuerde sonst drei einschalten)
+        for k_ in _BASE:
+            p["use_" + k_] = M._on(cfg, "wk_use_" + k_, "false")
     p["stall"] = max(0, int(M._f(cfg, "wk_stall_bars", 0)))
     p["ema_exit"] = M._on(cfg, "wk_ema_exit", "false")
     p["xema_len"] = max(1, min(500, int(M._f(cfg, "wk_xema_len", 9))))
@@ -84,12 +164,27 @@ def heikin_ashi(bg):
 def _wk_core(bg, p, cache=None):
     """Pine-Hintergrund-Signal; mit 'Schneller Wechsel' dreht die Position schon, wenn der erste Winkel die Nulllinie (Farbe) wechselt.
     Mit Heikin Ashi werden alle Winkel auf Heikin-Ashi-Kerzen gerechnet (wie ein Heikin-Ashi-Chart in TradingView), gehandelt wird zu den echten Preisen."""
-    sg = W.w3_signals(heikin_ashi(bg) if p.get("heikin") else bg, p, cache)
+    src = heikin_ashi(bg) if p.get("heikin") else bg
+    base_on = any(p["use_" + k] for k in _BASE)
+    sg = W.w3_signals(src, p if base_on else dict(p, use_ema=True), cache)
+    if p.get("use_sq"):          # Squeeze-Momentum-Winkel als weiterer Winkel: Signal-Logik wie in w3_signals (flip), nur mit dem zusaetzlichen Winkel
+        a_sq = _sq_angle(src, p, cache)
+        act = [sg["a_" + k] for k in _BASE if p["use_" + k]] + [a_sq]
+        n = len(bg[0])
+        w, d = _warm(p), p["deg"]
+        buy, sell, last = [False] * n, [False] * n, 0
+        for i in range(w + 1, n):
+            v = [a_[i] for a_ in act]
+            if all(y > d for y in v) and last != 1:
+                buy[i], last = True, 1
+            elif all(y < -d for y in v) and last != -1:
+                sell[i], last = True, -1
+        sg = dict(sg, act=act, a_sq=a_sq, buy=buy, sell=sell, start=min(w + 1, n))
     if not p["fast"]:
         return sg
     act = sg["act"]
     n = len(bg[0])
-    w = W.w3_warm(p)
+    w = _warm(p)
     d = p["deg"]
     buy, sell, last = [False] * n, [False] * n, 0
     for i in range(w + 1, n):
@@ -127,7 +222,7 @@ def wk_signals(bg, p, cache=None):
     if p.get("ema_exit"):
         cl = (heikin_ashi(bg) if p.get("heikin") else bg)[4]
         e = _ema(cl, p["xema_len"])
-        w = W.w3_warm(p)
+        w = _warm(p)
         sg = dict(sg)
         sg["xl"] = [i >= w and cl[i] < e[i] for i in range(n)]
         sg["xs"] = [i >= w and cl[i] > e[i] for i in range(n)]
@@ -150,7 +245,7 @@ def _utc(ms):
 
 
 def _txt(p):
-    return " + ".join(W._note_one(k, p) for k in W._active(p))
+    return " + ".join((f"Squeeze Momentum (LazyBear, Länge {p['sq_len']}; Winkel des Momentum-Histogramms)" if k == "sq" else W._note_one(k, p)) for k in _keys(p))
 
 
 async def wk_step(symbol):
@@ -198,8 +293,8 @@ async def wk_step(symbol):
     stale = g is None or g[0][-1] + rs * 1000 < due
     if stale and (g is None or now - ft >= 4):
         st["wk_ft"] = now
-        gx = await M._fetch(symbol, cfg, p["tf"], W._counts(p, 300))
-        if gx and len(gx[4]) > W.w3_warm(p) + 3:
+        gx = await M._fetch(symbol, cfg, p["tf"], _counts(p, 300))
+        if gx and len(gx[4]) > _warm(p) + 3:
             g = gx
     if g is None:
         return
@@ -217,7 +312,7 @@ async def wk_step(symbol):
     if last is not None and ts[-1] <= last:
         if now - st.get("wk_hb", 0.0) > 300:
             st["wk_hb"] = now
-            G.debug_log(f"🟢 [{symbol}] Winkel Kombi läuft ({p['tf']}): {W._angles_txt(sg, p, -1)}, Position={st['position'] or 'flach'}")
+            G.debug_log(f"🟢 [{symbol}] Winkel Kombi läuft ({p['tf']}): {_atxt(sg, p, -1)}, Position={st['position'] or 'flach'}")
         return
     first = last is None
     new_idx = [len(ts) - 1] if first else [i for i in range(len(ts)) if ts[i] > last]
@@ -230,7 +325,7 @@ async def wk_step(symbol):
         return
     if rs >= 60 or now - st.get("wk_cl", 0.0) >= 60:         # Pruefzeile: die Winkel der gerade abgeschlossenen Kerze (zum Vergleich mit dem TradingView-Dashboard)
         st["wk_cl"] = now
-        G.debug_log(f"📐 [{symbol}] Winkel Kombi {p['tf']}-Kerze {_utc(ts[-1])} UTC (Schlusskurs {c[-1]}): {W._angles_txt(sg, p, -1)}")
+        G.debug_log(f"📐 [{symbol}] Winkel Kombi {p['tf']}-Kerze {_utc(ts[-1])} UTC (Schlusskurs {c[-1]}): {_atxt(sg, p, -1)}")
     for i in new_idx:
         tri = "long" if sg["buy"][i] else "short" if sg["sell"][i] else None
         if tri is None:
@@ -244,7 +339,7 @@ async def wk_step(symbol):
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
         pj = next((j for j in range(i - 1, -1, -1) if sg["buy"][j] or sg["sell"][j]), None)
         prev = f"davor letztes Signal: {'BUY' if sg['buy'][pj] else 'SELL'} {_utc(ts[pj])} UTC" if pj is not None else "davor kein Signal im Datenfenster"
-        G.debug_log(f"🧩 [{symbol}] Winkel Kombi: {'alle aktiven Winkel grün' if tri == 'long' else 'alle aktiven Winkel rot'} -> {tri.upper()} @ {px} ({W._angles_txt(sg, p, i)}) | ab ±{p['deg']:g}°, Heikin {'an' if p.get('heikin') else 'aus'}, {len(ts)} Kerzen, {prev}")
+        G.debug_log(f"🧩 [{symbol}] Winkel Kombi: {'alle aktiven Winkel grün' if tri == 'long' else 'alle aktiven Winkel rot'} -> {tri.upper()} @ {px} ({_atxt(sg, p, i)}) | ab ±{p['deg']:g}°, Heikin {'an' if p.get('heikin') else 'aus'}, {len(ts)} Kerzen, {prev}")
         await G._ea_signal(symbol, tri, False, False, px, min(a_[i] for a_ in sg["act"]) if tri == "long" else max(a_[i] for a_ in sg["act"]), "Winkel Kombi")
 
 
@@ -309,12 +404,12 @@ async def _instant_step(symbol, st, cfg, p, rs, price, now):
         return
     st["wk_it"] = now
     from hosskombi import hk_fetch_vol
-    lv = await hk_fetch_vol(symbol, p["tf"], W._counts(p, 300), rs, cfg.get("binance_market_type", "spot"))
+    lv = await hk_fetch_vol(symbol, p["tf"], _counts(p, 300), rs, cfg.get("binance_market_type", "spot"))
     if not lv or len(lv) < 6:
         return
     g = tuple(list(x) for x in lv[:6])
     n = len(g[4])
-    if n < W.w3_warm(p) + 3:
+    if n < _warm(p) + 3:
         return
     c = g[4]
     age = (now * 1000 - g[0][-1]) / 1000
@@ -343,11 +438,11 @@ async def _instant_step(symbol, st, cfg, p, rs, price, now):
     if tri is None:
         if now - st.get("wk_hb", 0.0) > 300:
             st["wk_hb"] = now
-            G.debug_log(f"🟢 [{symbol}] Winkel Kombi läuft ({p['tf']}, in der Kerze): {W._angles_txt(sg, p, i)}, Position={st['position'] or 'flach'}")
+            G.debug_log(f"🟢 [{symbol}] Winkel Kombi läuft ({p['tf']}, in der Kerze): {_atxt(sg, p, i)}, Position={st['position'] or 'flach'}")
         return
     st["wk_dir"] = 1 if tri == "long" else -1
     px = price if price is not None else c[i]
-    G.debug_log(f"🧩 [{symbol}] Winkel Kombi (in der Kerze): {'alle aktiven Winkel grün' if tri == 'long' else 'alle aktiven Winkel rot'} -> {tri.upper()} @ {px} ({W._angles_txt(sg, p, i)})")
+    G.debug_log(f"🧩 [{symbol}] Winkel Kombi (in der Kerze): {'alle aktiven Winkel grün' if tri == 'long' else 'alle aktiven Winkel rot'} -> {tri.upper()} @ {px} ({_atxt(sg, p, i)})")
     await G._ea_signal(symbol, tri, False, False, px, min(a_[i] for a_ in act) if tri == "long" else max(a_[i] for a_ in act), "Winkel Kombi")
 
 
@@ -456,8 +551,8 @@ async def wk_chart_payload(symbol, cfg, tf):
     if tf in M.TF_OPTS:
         cfg = dict(cfg, wk_resolution=tf)
     p = wk_params(cfg)
-    bg = await M._fetch(symbol, cfg, p["tf"], W._counts(p, 500 if p["tf"] in M.SEC_TF else 1000))
-    if not bg or len(bg[4]) < W.w3_warm(p) + 5:
+    bg = await M._fetch(symbol, cfg, p["tf"], _counts(p, 500 if p["tf"] in M.SEC_TF else 1000))
+    if not bg or len(bg[4]) < _warm(p) + 5:
         return None
     sg = await asyncio.to_thread(wk_signals, bg, p, None)
     ts, o, h, l, c = bg[:5]
@@ -548,7 +643,7 @@ async def run_wk_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
     except (TypeError, ValueError):
         return {"error": "Ungültige Bereiche für die Parameter."}
     bp = wk_params(cfg)
-    wcfg = dict(cfg, **({"wk_use_mf": "true", "wk_use_wa": "true", "wk_use_st": "true", "wk_use_ema": "true"} if "combo" in ranges else {}), wk_lookback=int(ranges["lookback"][1]) if "lookback" in ranges else bp["lookback"],
+    wcfg = dict(cfg, **({"wk_use_mf": "true", "wk_use_wa": "true", "wk_use_st": "true", "wk_use_ema": "true", "wk_use_sq": "true" if bp["use_sq"] else "false"} if "combo" in ranges else {}), wk_lookback=int(ranges["lookback"][1]) if "lookback" in ranges else bp["lookback"],
                 wk_smooth=int(ranges["smooth"][1]) if "smooth" in ranges else bp["smooth"])
     wp = wk_params(wcfg)
     bg, _b4, err, note = await M._load(symbol, W._mwc(_w3c(wcfg)), wp, days)
@@ -557,7 +652,7 @@ async def run_wk_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
     n = len(bg[4])
     if n > G.GB_MC_MAX_CANDLES:
         return {"error": f"Zu viele Kerzen ({n}) für den Test - kürzeren Zeitraum oder größeren Zeitrahmen wählen."}
-    start_i = min(W.w3_warm(wp) + 1, n)
+    start_i = min(_warm(wp) + 1, n)
     if n < start_i + 300:
         return {"error": f"Zu wenig Kerzen: {n}, nötig ~{start_i} Einlaufzeit + 300 zum Testen. Mehr Tage wählen oder kleineren Zeitrahmen."}
     runs = max(1, min(G.GB_MC_MAX_RUNS, int(runs)))
@@ -567,7 +662,7 @@ async def run_wk_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n=1, seed
         lo, hi = ranges[k]
         typ, dec = WK_MC_PARAMS[k][1], WK_MC_PARAMS[k][2]
         if k == "combo":
-            vals = list(COMBOS)
+            vals = _combos(bp["use_sq"])
         elif typ is int:
             vals = list(range(lo, hi + 1))
         else:
