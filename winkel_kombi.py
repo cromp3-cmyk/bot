@@ -50,6 +50,8 @@ def wk_params(cfg):
     p["tp1_pct"] = max(1.0, min(100.0, M._f(cfg, "wk_tp1_pct", 50.0)))
     p["trail_usd"] = max(0.0, M._f(cfg, "wk_trail_usd", 0.0))
     p["stall"] = max(0, int(M._f(cfg, "wk_stall_bars", 0)))
+    p["ema_exit"] = M._on(cfg, "wk_ema_exit", "false")
+    p["xema_len"] = max(1, min(500, int(M._f(cfg, "wk_xema_len", 9))))
     p["heikin"] = M._on(cfg, "wk_heikin", "false")
     p["fast"] = M._on(cfg, "wk_fast", "false")
     p["instant"] = M._on(cfg, "wk_instant", "false")
@@ -79,7 +81,7 @@ def heikin_ashi(bg):
     return (ts, ho, hh, hl, hc) + tuple(bg[5:])
 
 
-def wk_signals(bg, p, cache=None):
+def _wk_core(bg, p, cache=None):
     """Pine-Hintergrund-Signal; mit 'Schneller Wechsel' dreht die Position schon, wenn der erste Winkel die Nulllinie (Farbe) wechselt.
     Mit Heikin Ashi werden alle Winkel auf Heikin-Ashi-Kerzen gerechnet (wie ein Heikin-Ashi-Chart in TradingView), gehandelt wird zu den echten Preisen."""
     sg = W.w3_signals(heikin_ashi(bg) if p.get("heikin") else bg, p, cache)
@@ -106,6 +108,30 @@ def wk_signals(bg, p, cache=None):
     out = dict(sg)
     out["buy"], out["sell"] = buy, sell
     return out
+
+
+def _ema(vals, n):
+    k = 2.0 / (n + 1)
+    out, e = [], None
+    for v in vals:
+        e = v if e is None else e + k * (v - e)
+        out.append(e)
+    return out
+
+
+def wk_signals(bg, p, cache=None):
+    """Signale + optional EMA-Ausstieg: Long raus, wenn eine Kerze UNTER der EMA schliesst, Short raus, wenn sie DARUEBER schliesst
+    (gleiche Kerzen wie die Winkel, bei Heikin Ashi also Heikin-Ashi-Kerzen)."""
+    sg = _wk_core(bg, p, cache)
+    n = len(bg[0])
+    if p.get("ema_exit"):
+        cl = (heikin_ashi(bg) if p.get("heikin") else bg)[4]
+        e = _ema(cl, p["xema_len"])
+        w = W.w3_warm(p)
+        sg = dict(sg)
+        sg["xl"] = [i >= w and cl[i] < e[i] for i in range(n)]
+        sg["xs"] = [i >= w and cl[i] > e[i] for i in range(n)]
+    return sg
 
 
 # ----------------------------------------------------------------------------
@@ -208,6 +234,8 @@ async def wk_step(symbol):
     for i in new_idx:
         tri = "long" if sg["buy"][i] else "short" if sg["sell"][i] else None
         if tri is None:
+            if p["ema_exit"] and st["position"] is not None and ts[i] + rs * 1000 > st.get("wk_entry_at", 0.0) * 1000:
+                await G._ea_signal(symbol, None, sg["xl"][i], sg["xs"][i], price if (i == len(ts) - 1 and price is not None) else c[i], None, "Winkel Kombi")
             continue
         if tri == st.get("wk_last_sig"):                      # nach BUY nur SELL, nach SELL nur BUY - gleiche Richtung nie noch einmal
             G.debug_log(f"⛔ [{symbol}] Winkel Kombi: {tri.upper()}-Signal ignoriert (letztes Signal war schon {tri.upper()})")
@@ -222,6 +250,7 @@ async def wk_step(symbol):
 
 def wk_stall_arm(st, cfg):
     """Zeit-Stopp live: nach N Kerzen (ab der Kerzengrenze des Einstiegs) wird geprueft, ob der Kurs in Richtung der Position ueber dem Einstieg liegt."""
+    st["wk_entry_at"] = time.time()
     n = max(0, int(M._f(cfg, "wk_stall_bars", 0)))
     if n <= 0:
         st["wk_stall_at"] = None
@@ -303,6 +332,13 @@ async def _instant_step(symbol, st, cfg, p, rs, price, now):
         st["wk_hb"] = now
         G.debug_log(f"🟢 [{symbol}] Winkel Kombi gestartet ({p['tf']}, ab ±{p['deg']:g}°{', schneller Wechsel' if p['fast'] else ''}, Signal schon in der Kerze): wartet auf das nächste Signal")
         return
+    if p["ema_exit"] and st["position"] is not None and n >= 2:        # EMA-Ausstieg: die zuletzt ABGESCHLOSSENE Kerze (n-2) einmal pruefen, wenn sie nach dem Einstieg geschlossen hat
+        k = n - 2
+        if g[0][k] > st.get("wk_xema_ts", 0) and g[0][k] + rs * 1000 > st.get("wk_entry_at", 0.0) * 1000:
+            st["wk_xema_ts"] = g[0][k]
+            await G._ea_signal(symbol, None, sg["xl"][k], sg["xs"][k], price if price is not None else c[k], None, "Winkel Kombi")
+            if st["position"] is None:
+                return
     tri = _inst_eval(act, p, i, st.get("wk_dir"))
     if tri is None:
         if now - st.get("wk_hb", 0.0) > 300:
@@ -322,7 +358,7 @@ def _sim(bg, cfg, sg, start_i):
     G = _g()
     n = len(bg[4])
     margin, lev = float(cfg.get("margin", 100)), float(cfg.get("leverage", 10))
-    return G._ea_simulate(tuple(bg[:5]), cfg, G._ea_params(cfg), (sg["buy"], sg["sell"], None, [False] * n, [False] * n, None, None), start_i,
+    return G._ea_simulate(tuple(bg[:5]), cfg, G._ea_params(cfg), (sg["buy"], sg["sell"], None, sg["xl"], sg["xs"], None, None), start_i,
                           lambda d, px, i: wk_ladder(d, px, (margin * lev) / px, cfg))
 
 
@@ -335,6 +371,7 @@ def _rules(p):
             + (f"TP1 bei {p['tp1_usd']:g} $ Gewinn ({p['tp1_pct']:g} % Teilverkauf), danach SL des Rests auf den Einstieg. " if p["tp1_usd"] > 0 else "Kein TP1. ")
             + (f"Fester SL bei {p['sl_usd']:g} $ Verlust (gilt bis TP1). " if p["sl_usd"] > 0 else "Kein fester SL. ")
             + (f"Zeit-Stopp: Liegt der Kurs {p['stall']} Kerzen nach dem Einstieg nicht über dem Einstieg (Long) bzw. nicht darunter (Short), wird zum Schlusskurs ausgestiegen; danach wartet der Bot auf das Gegensignal. " if p["stall"] > 0 else "")
+            + (f"EMA-Ausstieg: Schließt eine Kerze nach dem Einstieg unter der EMA {p['xema_len']} (Long) bzw. darüber (Short), wird zum Schlusskurs ausgestiegen; danach wartet der Bot auf das Gegensignal. " if p["ema_exit"] else "")
             + (f"Trailing-SL: folgt dem besten Kurs im Abstand von {p['trail_usd']:g} $ (auf die ganze Position), wird nie zurückgenommen. " if p["trail_usd"] > 0 else ""))
 
 
@@ -392,6 +429,9 @@ def _visual(ts, h, l, c, sg, start_i, cfg, p):
                     cand = pos["best"] - d1 * pos["td"]
                     if pos["sl"] is None or (cand > pos["sl"] if d1 == 1 else cand < pos["sl"]):
                         pos["sl"] = cand
+        if pos is not None and p["ema_exit"] and i > pos["i"] and (sg["xl"][i] if pos["d"] == 1 else sg["xs"][i]):
+            marks.append({"time": ts[i] // 1000, "kind": "bk_sl", "dir": pos["name"], "price": c[i], "text": "EMA"})
+            pos = None
         if pos is not None and p["stall"] > 0 and i - pos["i"] == p["stall"] and not pos["hit"] and ((c[i] <= pos["e"]) if pos["d"] == 1 else (c[i] >= pos["e"])):
             marks.append({"time": ts[i] // 1000, "kind": "bk_sl", "dir": pos["name"], "price": c[i], "text": "ZEIT"})
             pos = None

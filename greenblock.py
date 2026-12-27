@@ -1578,7 +1578,8 @@ def _ea_params(cfg):
         "exit_deg": max(-89.0, min(89.0, _fl(cfg, "ea_exit_deg", 0.0))),
         "atr": max(1, min(200, int(_fl(cfg, "ea_atr_len", 14)))),
         "exit_mode": ex if ex in ("flip", "angle", "sltp_only") else "flip",
-        "exit_ema": cfg.get("entry_mode") == "ema_target" and str(cfg.get("et_exit", "off")).lower() in ("1", "true", "yes", "on") and _fl(cfg, "et_exit_fast", 7) != _fl(cfg, "et_exit_slow", 13),
+        "exit_ema": (cfg.get("entry_mode") == "ema_target" and str(cfg.get("et_exit", "off")).lower() in ("1", "true", "yes", "on") and _fl(cfg, "et_exit_fast", 7) != _fl(cfg, "et_exit_slow", 13))
+                    or (cfg.get("entry_mode") == "winkel_kombi" and str(cfg.get("wk_ema_exit", "false")).lower() in ("1", "true", "yes", "on")),
         "direction": d if d in ("both", "long", "short") else "both",
         "invert": str(cfg.get("ea_invert", "false")).lower() in ("1", "true", "yes", "on"),
         "alternate": str(cfg.get("ea_alternate", "true")).lower() in ("1", "true", "yes", "on"),
@@ -2056,7 +2057,9 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
         return
     if pos is not None and (p["exit_mode"] == "angle" or p.get("exit_ema")):
         if _ea_angle_exit(pos, xl_i, xs_i, p["invert"]):
-            if p.get("exit_ema"):
+            if p.get("exit_ema") and nm == "Winkel Kombi":
+                debug_log(f"🚪 [{symbol}] {nm} Ausstieg ({how}): Kerze schließt auf der falschen Seite der EMA -> {pos.upper()} schließen @ {price}")
+            elif p.get("exit_ema"):
                 debug_log(f"🚪 [{symbol}] {nm} Ausstieg ({how}): Ausstiegs-EMAs kreuzen gegen die Position -> {pos.upper()} schließen @ {price}")
             else:
                 debug_log(f"🚪 [{symbol}] {nm} Ausstieg: Winkel {lbl} kreuzt {p['exit_deg']:g}° -> {pos.upper()} schließen @ {price}")
