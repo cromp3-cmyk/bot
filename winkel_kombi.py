@@ -49,12 +49,47 @@ def _keys(p):
     return [k for k in _BASE if p["use_" + k]] + (["sq"] if p.get("use_sq") else [])
 
 
+def _wbase(p):
+    """Parameter nur fuer die drei Basis-Winkel aus winkel3.py (Moneyflow, Wellenanker, Stochastic); EMA und Squeeze rechnet dieses Modul selbst.
+    Ist keiner der drei gewaehlt, laeuft Stochastic als Platzhalter mit (wird nicht gezaehlt)."""
+    q = dict(p, use_ema=False)
+    real = any(p["use_" + k] for k in ("mf", "wa", "st"))
+    if not real:
+        q["use_st"] = True
+    return q, real
+
+
 def _warm(p):
-    base_on = any(p["use_" + k] for k in _BASE)
-    ws = [W.w3_warm(p if base_on else dict(p, use_ema=True))]
+    q, _real = _wbase(p)
+    ws = [W.w3_warm(q)]
+    if p.get("use_ema"):
+        ws.append(p["ema_len"] * 8 + 14 + 110 + p["lookback"] + 6 * p["smooth"])
     if p.get("use_sq"):
         ws.append(2 * p["sq_len"] + 13 + 110 + p["lookback"] + 6 * p["smooth"])
     return max(ws)
+
+
+def _ema_angle(bg, p, cache):
+    """Pine: f_winkel(ta.ema(close, 9)) - Winkel der EMA auf dem Schlusskurs."""
+    n_, lb, fa, sm = p["ema_len"], p["lookback"], p["factor"], p["smooth"]
+    k2 = ("e", "g", n_, lb, fa, sm)
+    if cache is not None and k2 in cache:
+        return cache[k2]
+    a = 2.0 / (n_ + 1)
+    m, prev = [], None
+    for v in bg[4]:
+        prev = v if prev is None else a * v + (1 - a) * prev
+        m.append(prev)
+    atr, first = M._atr_series(m, 1)
+    w = M._w_series(m, atr, first, 1, lb, fa)
+    al = 2.0 / (sm + 1.0)
+    wg, prev = [0.0] * len(w), None
+    for i, x in enumerate(w):
+        prev = x if prev is None else al * x + (1 - al) * prev
+        wg[i] = prev
+    if cache is not None:
+        cache[k2] = wg
+    return wg
 
 
 def _counts(p, n1):
@@ -62,7 +97,7 @@ def _counts(p, n1):
 
 
 def _atxt(sg, p, i):
-    nm = dict(W._NAMES, sq="Squeeze")
+    nm = dict(W._NAMES, ema="EMA", sq="Squeeze")
     return ", ".join(f"{nm[k]} {a_[i]:.0f}°" for k, a_ in zip(_keys(p), sg["act"]))
 
 
@@ -126,9 +161,11 @@ def wk_params(cfg):
     p["trail_usd"] = max(0.0, M._f(cfg, "wk_trail_usd", 0.0))
     p["use_sq"] = M._on(cfg, "wk_use_sq", "false")
     p["sq_len"] = max(2, min(200, int(M._f(cfg, "wk_sq_len", 20))))
-    if p["use_sq"]:         # nur Squeeze gewaehlt: die Basis-Winkel bleiben aus (w3_params wuerde sonst drei einschalten)
-        for k_ in _BASE:
-            p["use_" + k_] = M._on(cfg, "wk_use_" + k_, "false")
+    for k_ in _BASE:        # alle Winkel-Schalter selbst setzen (unabhaengig davon, wie alt/neu winkel3.py ist)
+        p["use_" + k_] = M._on(cfg, "wk_use_" + k_, "true")
+    p["ema_len"] = 9
+    if not any(p["use_" + k_] for k_ in _ANG[:4]) and not p["use_sq"]:      # mindestens ein Winkel: sonst die drei Pine-Standard-Winkel
+        p["use_mf"] = p["use_wa"] = p["use_st"] = True
     p["stall"] = max(0, int(M._f(cfg, "wk_stall_bars", 0)))
     p["ema_exit"] = M._on(cfg, "wk_ema_exit", "false")
     p["xema_len"] = max(1, min(500, int(M._f(cfg, "wk_xema_len", 9))))
@@ -165,11 +202,14 @@ def _wk_core(bg, p, cache=None):
     """Pine-Hintergrund-Signal; mit 'Schneller Wechsel' dreht die Position schon, wenn der erste Winkel die Nulllinie (Farbe) wechselt.
     Mit Heikin Ashi werden alle Winkel auf Heikin-Ashi-Kerzen gerechnet (wie ein Heikin-Ashi-Chart in TradingView), gehandelt wird zu den echten Preisen."""
     src = heikin_ashi(bg) if p.get("heikin") else bg
-    base_on = any(p["use_" + k] for k in _BASE)
-    sg = W.w3_signals(src, p if base_on else dict(p, use_ema=True), cache)
-    if p.get("use_sq"):          # Squeeze-Momentum-Winkel als weiterer Winkel: Signal-Logik wie in w3_signals (flip), nur mit dem zusaetzlichen Winkel
-        a_sq = _sq_angle(src, p, cache)
-        act = (list(sg["act"]) if base_on else []) + [a_sq]          # sg["act"] = die aktiven Basis-Winkel in der Reihenfolge Moneyflow, Wellenanker, Stochastic, EMA
+    q, real = _wbase(p)
+    sg = W.w3_signals(src, q, cache)
+    if p.get("use_ema") or p.get("use_sq"):          # EMA- und/oder Squeeze-Winkel kommen dazu: Signal-Logik wie in w3_signals (flip), nur mit allen aktiven Winkeln
+        act = list(sg["act"]) if real else []         # sg["act"] = aktive Basis-Winkel in der Reihenfolge Moneyflow, Wellenanker, Stochastic
+        if p.get("use_ema"):
+            act.append(_ema_angle(src, p, cache))
+        if p.get("use_sq"):
+            act.append(_sq_angle(src, p, cache))
         n = len(bg[0])
         w, d = _warm(p), p["deg"]
         buy, sell, last = [False] * n, [False] * n, 0
@@ -179,7 +219,7 @@ def _wk_core(bg, p, cache=None):
                 buy[i], last = True, 1
             elif all(y < -d for y in v) and last != -1:
                 sell[i], last = True, -1
-        sg = dict(sg, act=act, a_sq=a_sq, buy=buy, sell=sell, start=min(w + 1, n))
+        sg = dict(sg, act=act, buy=buy, sell=sell, start=min(w + 1, n))
     if not p["fast"]:
         return sg
     act = sg["act"]
@@ -245,7 +285,7 @@ def _utc(ms):
 
 
 def _txt(p):
-    return " + ".join((f"Squeeze Momentum (LazyBear, Länge {p['sq_len']}; Winkel des Momentum-Histogramms)" if k == "sq" else W._note_one(k, p)) for k in _keys(p))
+    return " + ".join((f"Squeeze Momentum (LazyBear, Länge {p['sq_len']}; Winkel des Momentum-Histogramms)" if k == "sq" else f"EMA {p['ema_len']} (Winkel der EMA auf dem Schlusskurs)" if k == "ema" else W._note_one(k, p)) for k in _keys(p))
 
 
 async def wk_step(symbol):
