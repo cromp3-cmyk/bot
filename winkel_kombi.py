@@ -63,7 +63,7 @@ def _counts(p, n1):
 
 def _atxt(sg, p, i):
     nm = dict(W._NAMES, sq="Squeeze")
-    return ", ".join(f"{nm[k]} {sg['a_' + k][i]:.0f}°" for k in _keys(p))
+    return ", ".join(f"{nm[k]} {a_[i]:.0f}°" for k, a_ in zip(_keys(p), sg["act"]))
 
 
 def _sq_angle(bg, p, cache):
@@ -169,7 +169,7 @@ def _wk_core(bg, p, cache=None):
     sg = W.w3_signals(src, p if base_on else dict(p, use_ema=True), cache)
     if p.get("use_sq"):          # Squeeze-Momentum-Winkel als weiterer Winkel: Signal-Logik wie in w3_signals (flip), nur mit dem zusaetzlichen Winkel
         a_sq = _sq_angle(src, p, cache)
-        act = [sg["a_" + k] for k in _BASE if p["use_" + k]] + [a_sq]
+        act = (list(sg["act"]) if base_on else []) + [a_sq]          # sg["act"] = die aktiven Basis-Winkel in der Reihenfolge Moneyflow, Wellenanker, Stochastic, EMA
         n = len(bg[0])
         w, d = _warm(p), p["deg"]
         buy, sell, last = [False] * n, [False] * n, 0
