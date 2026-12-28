@@ -63,7 +63,7 @@ def ls_params(cfg):
         "add_sl": "keep" if str(cfg.get("ls_add_sl", "new")) == "keep" else "new",
         "hist_src": str(cfg.get("ls_hist_src", "auto")) if str(cfg.get("ls_hist_src", "auto")) in ("auto", "premium", "delta") else "auto",
         "opp": op if op in ("ignore", "close", "flip") else "close",
-        "tp_mode": tm if tm in ("line", "pine") else "line",
+        "tp_mode": tm if tm in ("line", "pine", "off") else "line",
         "tp1_pct": max(0.0, min(99.0, M._f(cfg, "ls_tp1_pct", 50.0))),       # Teilverkauf in % (0 = kein TP1)
         "tp1_at": max(1.0, min(99.0, M._f(cfg, "ls_tp1_at", 50.0))),         # TP1 liegt bei X % des Weges Einstieg -> TP (50 = Mitte)
         "be": M._on(cfg, "ls_be", "true"),
@@ -388,16 +388,16 @@ def ls_signals(bg, p, cache=None):
         if allow_l and red[i] == red[i] and px < red[i] and s_ > gl and (not p["use_pd"] or (eq[i] == eq[i] and px < eq[i])):
             sl = sw_lo[i] - a_ * p["sl_buf"]
             line = blue[i]
-            tp = line if p["tp_mode"] == "line" else max(line, px + (px - sl) * p["rr"]) if line == line else px + (px - sl) * p["rr"]
-            if (sl < px or (p["sl_mode"] != "swing" and p["tp_mode"] == "line")) and tp == tp and tp > px:
+            tp = line if p["tp_mode"] != "pine" else max(line, px + (px - sl) * p["rr"]) if line == line else px + (px - sl) * p["rr"]
+            if (sl < px or (p["sl_mode"] != "swing" and p["tp_mode"] != "pine")) and tp == tp and tp > px:
                 buy[i] = True
                 lv[i] = (sl, tp)
                 full[i] = ml[i] == ml[i] and px < ml[i]
         elif allow_s and blue[i] == blue[i] and px > blue[i] and s_ < rd and (not p["use_pd"] or (eq[i] == eq[i] and px > eq[i])):
             sl = sw_hi[i] + a_ * p["sl_buf"]
             line = red[i]
-            tp = line if p["tp_mode"] == "line" else min(line, px - (sl - px) * p["rr"]) if line == line else px - (sl - px) * p["rr"]
-            if (sl > px or (p["sl_mode"] != "swing" and p["tp_mode"] == "line")) and tp == tp and tp < px:
+            tp = line if p["tp_mode"] != "pine" else min(line, px - (sl - px) * p["rr"]) if line == line else px - (sl - px) * p["rr"]
+            if (sl > px or (p["sl_mode"] != "swing" and p["tp_mode"] != "pine")) and tp == tp and tp < px:
                 sell[i] = True
                 lv[i] = (sl, tp)
                 full[i] = mh[i] == mh[i] and px > mh[i]
@@ -407,7 +407,7 @@ def ls_signals(bg, p, cache=None):
 
 def ls_ladder(direction, entry, sl, tp, p):
     """[(Preis, Prozent)]: TP1 (Teilverkauf) in der Mitte zwischen Einstieg und TP, dann der Rest am TP."""
-    if not entry or tp is None:
+    if not entry or tp is None or p["tp_mode"] == "off":          # TP aus: weder TP noch TP1 (TP1 liegt auf dem Weg zum TP)
         return []
     lad = []
     if p["tp1_pct"] > 0:
@@ -526,7 +526,7 @@ async def ls_step(symbol):
     st["ls_last_ts"] = ts[-1]
     if first:
         st["ls_hb"] = now
-        G.debug_log(f"🟢 [{symbol}] Liquidity Scalping gestartet ({p['tf']}, max. {p['max_entries']} Einstiege, TP {'auf der Gegenlinie' if p['tp_mode'] == 'line' else 'wie im Pine (Linie/CRV)'}"
+        G.debug_log(f"🟢 [{symbol}] Liquidity Scalping gestartet ({p['tf']}, max. {p['max_entries']} Einstiege, TP {'AUS' if p['tp_mode'] == 'off' else 'auf der Gegenlinie' if p['tp_mode'] == 'line' else 'wie im Pine (Linie/CRV)'}"
                     f"{', TP1 in der Mitte' if p['tp1_pct'] > 0 else ''}): wartet auf das nächste Signal")
         return
     for i in new_idx:
@@ -569,10 +569,10 @@ def _sim(bg, cfg, sg, start_i, p=None):
 def _rules(p):
     return (f"Liquidity Scalping (wie im Pine-Skript): BUY, wenn eine Kerze UNTER der roten Linie ({p['line_len']} Kerzen, geglättet {p['smooth']}) schließt und das Histogramm grün ist (Score über {p['green']:g}"
             + (", nur im Discount unter der Range-Mitte" if p["use_pd"] else "") + "); SELL spiegelbildlich über der blauen Linie bei rotem Histogramm (unter " + f"{p['red']:g}"
-            + (", nur im Premium" if p["use_pd"] else "") + "). Histogramm: Volumen-Delta (die Coinbase-Premium-Quelle des Pine-Skripts fehlt). "
+            + (", nur im Premium" if p["use_pd"] else "") + "). "
             + (f"SL = Swing der letzten 3 Kerzen ∓ ATR(14) × {p['sl_buf']:g}. " if p["sl_mode"] == "swing" else f"Fester SL: {p['sl_usd']:g} $ Verlust (auf den ersten Einstieg gerechnet, bleibt bei Nachkäufen). " if p["sl_mode"] == "fixed" and p["sl_usd"] > 0 else "KEIN SL (ausgeschaltet). ")
-            + ("TP = die Linie auf der Gegenseite (Long: blaue, Short: rote Linie) zum Zeitpunkt des Signals. " if p["tp_mode"] == "line" else f"TP wie im Pine: die weiter entfernte von Gegenlinie und CRV {p['rr']:g}. ")
-            + (f"TP1 ({p['tp1_pct']:g} % Teilverkauf) bei {p['tp1_at']:g} % des Weges zum TP" + (", danach SL auf den Einstieg. " if p["be"] else ". ") if p["tp1_pct"] > 0 else "Kein TP1. ")
+            + ("TP ist AUS (kein TP, auch kein TP1): Ausstieg nur über SL" + (" oder Gegensignal. " if p["opp"] != "ignore" else " - ACHTUNG: bei Gegensignal 'ignorieren' und SL aus läuft die Position nie zu Ende! " if p["sl_mode"] == "off" else ". ") if p["tp_mode"] == "off" else "TP = die Linie auf der Gegenseite (Long: blaue, Short: rote Linie) zum Zeitpunkt des Signals. " if p["tp_mode"] == "line" else f"TP wie im Pine: die weiter entfernte von Gegenlinie und CRV {p['rr']:g}. ")
+            + ("" if p["tp_mode"] == "off" else f"TP1 ({p['tp1_pct']:g} % Teilverkauf) bei {p['tp1_at']:g} % des Weges zum TP" + (", danach SL auf den Einstieg. " if p["be"] else ". ") if p["tp1_pct"] > 0 else "Kein TP1. ")
             + (f"Bis zu {p['max_entries']} Einstiege in dieselbe Richtung (mindestens {p['min_gap']} Kerzen Abstand): jedes weitere Signal kauft nach (TP/TP1 bleiben die des ersten Einstiegs, der Durchschnittseinstieg wandert; "
                + ("der feste SL wird auf die ganze Position neu gerechnet). " if p["sl_mode"] == "fixed" else "der SL kommt vom neuen Signal). " if p["add_sl"] == "new" and p["sl_mode"] == "swing" else "der SL bleibt der des ersten Einstiegs). ") if p["max_entries"] > 1 else "Ein Einstieg je Position. ")
             + {"ignore": "Ein Gegensignal während einer Position wird ignoriert, Ausstieg nur über SL/TP.",
