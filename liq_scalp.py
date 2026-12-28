@@ -28,10 +28,10 @@ import mf_winkel as M
 NAN = float("nan")
 LS_MC_PARAMS = {
     "line_len": ("ls_line_len", int, 0), "smooth": ("ls_smooth", int, 0), "green": ("ls_green", float, 0), "red": ("ls_red", float, 0),
-    "sl_buf": ("ls_sl_buf", float, 1), "rr": ("ls_rr", float, 1), "tp1_pct": ("ls_tp1_pct", float, 0), "max_entries": ("ls_max_entries", int, 0),
+    "sl_buf": ("ls_sl_buf", float, 1), "sl_usd": ("ls_sl_usd", float, 2), "rr": ("ls_rr", float, 1), "tp1_pct": ("ls_tp1_pct", float, 0), "max_entries": ("ls_max_entries", int, 0),
 }
-LS_STEP = {"sl_buf": 0.1, "rr": 0.5, "green": 5.0, "red": 5.0, "tp1_pct": 10.0}
-_ZERO_OK = ("sl_buf", "tp1_pct")
+LS_STEP = {"sl_usd": 0.5, "sl_buf": 0.1, "rr": 0.5, "green": 5.0, "red": 5.0, "tp1_pct": 10.0}
+_ZERO_OK = ("sl_buf", "tp1_pct", "sl_usd")
 _CACHE = {}
 _AUTO = {"t": {}, "next": 0.0}
 
@@ -46,6 +46,7 @@ def _g():
 def ls_params(cfg):
     d = str(cfg.get("ls_direction", "both"))
     tm = str(cfg.get("ls_tp_mode", "line"))
+    sm = str(cfg.get("ls_sl_mode", "swing"))
     return {
         "tf": M._tf(cfg, "ls_resolution", "5m"),
         "direction": d if d in ("both", "long", "short") else "both",
@@ -57,6 +58,7 @@ def ls_params(cfg):
         "norm_len": max(20, min(2000, int(M._f(cfg, "ls_norm_len", 288)))),
         "green": M._f(cfg, "ls_green", 65.0), "red": M._f(cfg, "ls_red", 35.0),
         "rr": max(0.5, M._f(cfg, "ls_rr", 3.0)), "sl_buf": max(0.0, M._f(cfg, "ls_sl_buf", 0.2)),
+        "sl_mode": sm if sm in ("swing", "fixed", "off") else "swing", "sl_usd": max(0.0, M._f(cfg, "ls_sl_usd", 0.0)),
         "tp_mode": tm if tm in ("line", "pine") else "line",
         "tp1_pct": max(0.0, min(99.0, M._f(cfg, "ls_tp1_pct", 50.0))),       # Teilverkauf in % (0 = kein TP1)
         "tp1_at": max(1.0, min(99.0, M._f(cfg, "ls_tp1_at", 50.0))),         # TP1 liegt bei X % des Weges Einstieg -> TP (50 = Mitte)
@@ -222,7 +224,7 @@ def ls_signals(bg, p, cache=None):
             sl = sw_lo[i] - a_ * p["sl_buf"]
             line = blue[i]
             tp = line if p["tp_mode"] == "line" else max(line, px + (px - sl) * p["rr"]) if line == line else px + (px - sl) * p["rr"]
-            if sl < px and tp == tp and tp > px:
+            if (sl < px or (p["sl_mode"] != "swing" and p["tp_mode"] == "line")) and tp == tp and tp > px:
                 buy[i] = True
                 lv[i] = (sl, tp)
                 full[i] = ml[i] == ml[i] and px < ml[i]
@@ -230,7 +232,7 @@ def ls_signals(bg, p, cache=None):
             sl = sw_hi[i] + a_ * p["sl_buf"]
             line = red[i]
             tp = line if p["tp_mode"] == "line" else min(line, px - (sl - px) * p["rr"]) if line == line else px - (sl - px) * p["rr"]
-            if sl > px and tp == tp and tp < px:
+            if (sl > px or (p["sl_mode"] != "swing" and p["tp_mode"] == "line")) and tp == tp and tp < px:
                 sell[i] = True
                 lv[i] = (sl, tp)
                 full[i] = mh[i] == mh[i] and px > mh[i]
@@ -256,12 +258,17 @@ def ls_apply_levels(st, cfg, target, entry):
     G = _g()
     p = ls_params(cfg)
     lv = st.get("ls_lv") or {}
-    if lv.get("dir") != target or lv.get("sl") is None:
+    if lv.get("dir") != target or lv.get("tp") is None:
         G.debug_log("⚠️ Liquidity Scalping: keine SL/TP-Werte zum Signal gefunden - Position läuft ohne SL/TP")
         return []
-    st["ea_sl_price"], st["ea_tp_price"] = lv["sl"], None
+    st["ea_tp_price"] = None
+    if p["sl_mode"] == "swing":
+        st["ea_sl_price"] = lv["sl"]
+    elif p["sl_mode"] == "off":
+        st["ea_sl_price"] = None
     lad = ls_ladder(target, entry, lv["sl"], lv["tp"], p)
-    G.debug_log(f"🛡️ Liquidity Scalping: SL {round(lv['sl'], 6)} (Swing ± ATR × Puffer)")
+    G.debug_log(f"🛡️ Liquidity Scalping: SL {round(lv['sl'], 6)} (Swing ± ATR × Puffer)" if p["sl_mode"] == "swing" else
+                f"🛡️ Liquidity Scalping: fester SL {round(st['ea_sl_price'], 6)} ({p['sl_usd']:g} $ Verlust)" if p["sl_mode"] == "fixed" and st.get("ea_sl_price") else "🛡️ Liquidity Scalping: SL ist aus")
     G.debug_log("🎯 Liquidity Scalping: " + ", ".join(f"{'TP1' if (k == 0 and len(lad) > 1) else 'TP'} {round(px, 6)} ({pc:g}%)" for k, (px, pc) in enumerate(lad))
                 + (" - nach TP1 SL auf den Einstieg" if len(lad) > 1 and p["be"] else ""))
     return lad
@@ -363,7 +370,7 @@ def _sim(bg, cfg, sg, start_i, p=None):
 
     def sl_fn(direction, px, i):
         v = sg["lv"][i]
-        return v[0] if v else None
+        return v[0] if (v and p["sl_mode"] == "swing") else None
     return G._ea_simulate(tuple(bg[:5]), cfg, G._ea_params(cfg), (sg["buy"], sg["sell"], None, none_, none_, None, None), start_i, lv_fn, None, sl_fn)
 
 
@@ -371,7 +378,7 @@ def _rules(p):
     return (f"Liquidity Scalping (wie im Pine-Skript): BUY, wenn eine Kerze UNTER der roten Linie ({p['line_len']} Kerzen, geglättet {p['smooth']}) schließt und das Histogramm grün ist (Score über {p['green']:g}"
             + (", nur im Discount unter der Range-Mitte" if p["use_pd"] else "") + "); SELL spiegelbildlich über der blauen Linie bei rotem Histogramm (unter " + f"{p['red']:g}"
             + (", nur im Premium" if p["use_pd"] else "") + "). Histogramm: Volumen-Delta (die Coinbase-Premium-Quelle des Pine-Skripts fehlt). "
-            f"SL = Swing der letzten 3 Kerzen ∓ ATR(14) × {p['sl_buf']:g}. "
+            + (f"SL = Swing der letzten 3 Kerzen ∓ ATR(14) × {p['sl_buf']:g}. " if p["sl_mode"] == "swing" else f"Fester SL: {p['sl_usd']:g} $ Verlust (auf den ersten Einstieg gerechnet, bleibt bei Nachkäufen). " if p["sl_mode"] == "fixed" and p["sl_usd"] > 0 else "KEIN SL (ausgeschaltet). ")
             + ("TP = die Linie auf der Gegenseite (Long: blaue, Short: rote Linie) zum Zeitpunkt des Signals. " if p["tp_mode"] == "line" else f"TP wie im Pine: die weiter entfernte von Gegenlinie und CRV {p['rr']:g}. ")
             + (f"TP1 ({p['tp1_pct']:g} % Teilverkauf) bei {p['tp1_at']:g} % des Weges zum TP" + (", danach SL auf den Einstieg. " if p["be"] else ". ") if p["tp1_pct"] > 0 else "Kein TP1. ")
             + (f"Bis zu {p['max_entries']} Einstiege in dieselbe Richtung: jedes weitere Signal kauft nach (SL/TP/TP1 bleiben die des ersten Einstiegs, der Durchschnittseinstieg wandert). " if p["max_entries"] > 1 else "Ein Einstieg je Position. ")

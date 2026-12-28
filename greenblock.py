@@ -1514,7 +1514,7 @@ def _ea_cfg(cfg):
     if cfg.get("entry_mode") == "liq_scalp":         # Liquidity Scalping: SL/TP/TP1 als Preise aus dem Signal (liq_scalp.py), kein Wechsel, Aufstocken bis max. Einstiege
         c = dict(cfg)
         c.update({
-            "ea_resolution": cfg.get("ls_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
+            "ea_resolution": cfg.get("ls_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("ls_sl_usd", 0) if str(cfg.get("ls_sl_mode", "swing")) == "fixed" else 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": cfg.get("ls_be", "true"), "ea_sl_to_tp1_on_tp2": "false",
             "ea_exit_mode": "sltp_only", "ea_direction": "both",
             "ea_stack": "true" if int(float(cfg.get("ls_max_entries", 3) or 1)) > 1 else "false", "ea_max_entries": cfg.get("ls_max_entries", 3),
