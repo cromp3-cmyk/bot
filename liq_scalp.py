@@ -61,6 +61,8 @@ def ls_params(cfg):
         "rr": max(0.5, M._f(cfg, "ls_rr", 3.0)), "sl_buf": max(0.0, M._f(cfg, "ls_sl_buf", 0.2)),
         "sl_mode": sm if sm in ("swing", "fixed", "off") else "swing", "sl_usd": max(0.0, M._f(cfg, "ls_sl_usd", 0.0)),
         "add_sl": "keep" if str(cfg.get("ls_add_sl", "new")) == "keep" else "new",
+        "full_mode": str(cfg.get("ls_full_mode", "all")) if str(cfg.get("ls_full_mode", "all")) in ("all", "full", "normal") else "all",
+        "stall": max(0, min(5000, int(M._f(cfg, "ls_stall_bars", 0)))),
         "hist_src": str(cfg.get("ls_hist_src", "auto")) if str(cfg.get("ls_hist_src", "auto")) in ("auto", "premium", "delta") else "auto",
         "opp": op if op in ("ignore", "close", "flip") else "close",
         "tp_mode": tm if tm in ("line", "pine", "off") else "line",
@@ -356,6 +358,11 @@ def _cached(cache, key, fn):
     return val
 
 
+def _fm_ok(mode, full):
+    """Filter lila (VOLL) / rot-blau: all = jedes Signal, full = nur wenn die Kerze auch jenseits der lila Linie schliesst, normal = nur ohne lila."""
+    return mode == "all" or (mode == "full" and full) or (mode == "normal" and not full)
+
+
 def ls_signals(bg, p, cache=None):
     """BUY/SELL je Kerze + SL/TP-Stand der Signalkerze. Einstieg zum Schlusskurs der Signalkerze (die Engine handelt ab der naechsten Kerze SL/TP)."""
     h, l, c = bg[2], bg[3], bg[4]
@@ -389,18 +396,20 @@ def ls_signals(bg, p, cache=None):
             sl = sw_lo[i] - a_ * p["sl_buf"]
             line = blue[i]
             tp = line if p["tp_mode"] != "pine" else max(line, px + (px - sl) * p["rr"]) if line == line else px + (px - sl) * p["rr"]
-            if (sl < px or (p["sl_mode"] != "swing" and p["tp_mode"] != "pine")) and tp == tp and tp > px:
+            fl = ml[i] == ml[i] and px < ml[i]
+            if (sl < px or (p["sl_mode"] != "swing" and p["tp_mode"] != "pine")) and tp == tp and tp > px and _fm_ok(p["full_mode"], fl):
                 buy[i] = True
                 lv[i] = (sl, tp)
-                full[i] = ml[i] == ml[i] and px < ml[i]
+                full[i] = fl
         elif allow_s and blue[i] == blue[i] and px > blue[i] and s_ < rd and (not p["use_pd"] or (eq[i] == eq[i] and px > eq[i])):
             sl = sw_hi[i] + a_ * p["sl_buf"]
             line = red[i]
             tp = line if p["tp_mode"] != "pine" else min(line, px - (sl - px) * p["rr"]) if line == line else px - (sl - px) * p["rr"]
-            if (sl > px or (p["sl_mode"] != "swing" and p["tp_mode"] != "pine")) and tp == tp and tp < px:
+            fl = mh[i] == mh[i] and px > mh[i]
+            if (sl > px or (p["sl_mode"] != "swing" and p["tp_mode"] != "pine")) and tp == tp and tp < px and _fm_ok(p["full_mode"], fl):
                 sell[i] = True
                 lv[i] = (sl, tp)
-                full[i] = mh[i] == mh[i] and px > mh[i]
+                full[i] = fl
     return {"buy": buy, "sell": sell, "lv": lv, "full": full, "blue": blue, "red": red, "mh": mh, "ml": ml, "rh": rh, "rl": rl, "eq": eq,
             "score": score, "atr": atr, "start": start}
 
@@ -435,6 +444,36 @@ def ls_add_levels(st, cfg, target, p_ea):
         G.debug_log("🛡️ Liquidity Scalping: SL ist aus")
 
 
+def ls_stall_arm(st, cfg, p):
+    """Zeit-Stopp live: N Kerzen nach dem (ersten) Einstieg wird geprueft, ob der Kurs in Richtung der Position ueber dem Einstieg liegt."""
+    if p["stall"] <= 0:
+        st["ls_stall_at"] = None
+        return
+    rs = M._tfs(p["tf"])
+    st["ls_stall_at"] = (int(time.time() // rs) + p["stall"]) * rs
+    _g().debug_log(f"⏱️ Liquidity Scalping: Zeit-Stopp - nach {p['stall']} Kerzen wird geprüft, ob der Kurs in Richtung der Position über dem Einstieg liegt, sonst raus")
+
+
+async def _stall_check(symbol, st, price, now):
+    at = st.get("ls_stall_at")
+    if at is None:
+        return
+    G = _g()
+    pos = st["position"]
+    if pos is None:
+        st["ls_stall_at"] = None
+        return
+    if now < at or price is None:
+        return
+    st["ls_stall_at"] = None
+    e = st.get("avg_entry_price")
+    if e and not int(st.get("ea_tp_done") or 0) and not st.get("ea_be") and ((price <= e) if pos == "long" else (price >= e)):
+        G.debug_log(f"⏱️ [{symbol}] Liquidity Scalping Zeit-Stopp: {pos.upper()} @ {price} liegt nach der eingestellten Kerzenzahl nicht in Richtung der Position über dem Einstieg {round(e, 6)} - Ausstieg")
+        await G.execute_exit(symbol, price, "EA-ZEIT")
+        if st["position"] is None:
+            G._ea_clear_levels(st)
+
+
 def ls_apply_levels(st, cfg, target, entry):
     """Live: SL und TP-Leiter des Signals setzen (kommen aus st["ls_lv"], gesetzt im Moment des Signals). Gibt die Leiter zurueck."""
     G = _g()
@@ -444,6 +483,7 @@ def ls_apply_levels(st, cfg, target, entry):
         G.debug_log("⚠️ Liquidity Scalping: keine SL/TP-Werte zum Signal gefunden - Position läuft ohne SL/TP")
         return []
     st["ea_tp_price"] = None
+    ls_stall_arm(st, cfg, p)
     if p["sl_mode"] == "swing":
         st["ea_sl_price"] = lv["sl"]
     elif p["sl_mode"] == "off":
@@ -490,6 +530,8 @@ async def ls_step(symbol):
     p = ls_params(cfg)
     rs = M._tfs(p["tf"])
     price = st.get("last_price")
+    if st["position"] is not None:
+        await _stall_check(symbol, st, price, now)
     if st["position"] is not None:
         await G._ea_sl_tp(symbol, price)
     last = st.get("ls_last_ts")
@@ -575,6 +617,8 @@ def _rules(p):
             + ("" if p["tp_mode"] == "off" else f"TP1 ({p['tp1_pct']:g} % Teilverkauf) bei {p['tp1_at']:g} % des Weges zum TP" + (", danach SL auf den Einstieg. " if p["be"] else ". ") if p["tp1_pct"] > 0 else "Kein TP1. ")
             + (f"Bis zu {p['max_entries']} Einstiege in dieselbe Richtung (mindestens {p['min_gap']} Kerzen Abstand): jedes weitere Signal kauft nach (TP/TP1 bleiben die des ersten Einstiegs, der Durchschnittseinstieg wandert; "
                + ("der feste SL wird auf die ganze Position neu gerechnet). " if p["sl_mode"] == "fixed" else "der SL kommt vom neuen Signal). " if p["add_sl"] == "new" and p["sl_mode"] == "swing" else "der SL bleibt der des ersten Einstiegs). ") if p["max_entries"] > 1 else "Ein Einstieg je Position. ")
+            + {"all": "", "full": "Gehandelt werden nur LILA Signale (VOLL: die Kerze schließt auch jenseits der lila Major-Linie). ", "normal": "Gehandelt werden nur rot/blaue Signale ohne lila (VOLL wird übersprungen). "}[p["full_mode"]]
+            + (f"Zeit-Stopp: Liegt der Kurs {p['stall']} Kerzen nach dem ersten Einstieg nicht in Richtung der Position über dem Einstieg (und TP1 ist noch nicht erreicht), wird zum Schlusskurs ausgestiegen. " if p["stall"] > 0 else "")
             + {"ignore": "Ein Gegensignal während einer Position wird ignoriert, Ausstieg nur über SL/TP.",
                "close": "Ein Gegensignal schließt die Position (auch im Minus), ohne in die Gegenrichtung einzusteigen.",
                "flip": "Ein Gegensignal schließt die Position (auch im Minus) und dreht sie sofort in die Gegenrichtung."}[p["opp"]])
@@ -657,6 +701,8 @@ def _marks(ts, sg, trades, p, t_first):
             marks.append({"time": x_ts // 1000, "kind": "bk_sl", "dir": d, "price": t["exit"], "text": txt})
         elif r.startswith("EA-GEGENSIGNAL") or r.startswith("EA-FLIP"):
             marks.append({"time": x_ts // 1000, "kind": "exit_x", "dir": d, "price": t["exit"], "text": "Gegensignal"})
+        elif r.startswith("EA-ZEIT"):
+            marks.append({"time": x_ts // 1000, "kind": "exit_x", "dir": d, "price": t["exit"], "text": "Zeit-Stopp"})
         elif r.startswith("EA-TP"):
             has1 = p["tp1_pct"] > 0
             is_tp1 = has1 and r.startswith("EA-TP1")
