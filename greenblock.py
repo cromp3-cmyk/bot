@@ -1518,7 +1518,7 @@ def _ea_cfg(cfg):
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": cfg.get("ls_be", "true"), "ea_sl_to_tp1_on_tp2": "false",
             "ea_exit_mode": "sltp_only" if str(cfg.get("ls_opp", "close")) == "ignore" else "flip", "ea_direction": "both",
             "ea_stack": "true" if int(float(cfg.get("ls_max_entries", 3) or 1)) > 1 else "false", "ea_max_entries": cfg.get("ls_max_entries", 3),
-            "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false", "ea_trail_usd": 0, "ea_stall_bars": 0,
+            "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false", "ea_trail_usd": 0, "ea_stall_bars": cfg.get("ls_stall_bars", 0),
         })
         return c
     if cfg.get("entry_mode") == "winkel3":           # Winkel 3: alle 3 Winkel ueber/unter der Schwelle -> Einstieg; ein Winkel wechselt die Farbe -> Ausstieg (kein Wechsel); optional fester SL
