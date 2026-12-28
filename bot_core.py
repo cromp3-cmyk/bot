@@ -635,6 +635,12 @@ def default_config():
         "wk_resolution": os.getenv("WK_RESOLUTION", "5m"), "wk_lookback": float(os.getenv("WK_LOOKBACK", "3")), "wk_factor": float(os.getenv("WK_FACTOR", "2.0")), "wk_smooth": float(os.getenv("WK_SMOOTH", "5")),
         "wk_deg": float(os.getenv("WK_DEG", "0")), "wk_use_mf": os.getenv("WK_USE_MF", "true"), "wk_use_wa": os.getenv("WK_USE_WA", "true"), "wk_use_st": os.getenv("WK_USE_ST", "true"), "wk_use_ema": os.getenv("WK_USE_EMA", "true"),
         "wk_tp1_usd": float(os.getenv("WK_TP1_USD", "0")), "wk_tp1_pct": float(os.getenv("WK_TP1_PCT", "50")), "wk_sl_usd": float(os.getenv("WK_SL_USD", "0")), "wk_trail_usd": float(os.getenv("WK_TRAIL_USD", "0")), "wk_stall_bars": int(os.getenv("WK_STALL_BARS", "0")), "wk_use_sq": os.getenv("WK_USE_SQ", "false"), "wk_sq_len": int(os.getenv("WK_SQ_LEN", "20")), "wk_ema_exit": os.getenv("WK_EMA_EXIT", "false"), "wk_xema_len": int(os.getenv("WK_XEMA_LEN", "9")), "wk_fast": os.getenv("WK_FAST", "false"), "wk_heikin": os.getenv("WK_HEIKIN", "false"), "wk_instant": os.getenv("WK_INSTANT", "false"), "wk_autostart": os.getenv("WK_AUTOSTART", "true"),
+        # ===== Liquidity Scalping (entry_mode liq_scalp, siehe liq_scalp.py) =====
+        "ls_resolution": os.getenv("LS_RESOLUTION", "5m"), "ls_direction": os.getenv("LS_DIRECTION", "both"), "ls_line_len": int(os.getenv("LS_LINE_LEN", "48")), "ls_major_len": int(os.getenv("LS_MAJOR_LEN", "288")),
+        "ls_range_len": int(os.getenv("LS_RANGE_LEN", "1000")), "ls_smooth": int(os.getenv("LS_SMOOTH", "8")), "ls_use_pd": os.getenv("LS_USE_PD", "true"), "ls_norm_len": int(os.getenv("LS_NORM_LEN", "288")),
+        "ls_green": float(os.getenv("LS_GREEN", "65")), "ls_red": float(os.getenv("LS_RED", "35")), "ls_rr": float(os.getenv("LS_RR", "3.0")), "ls_sl_buf": float(os.getenv("LS_SL_BUF", "0.2")),
+        "ls_tp_mode": os.getenv("LS_TP_MODE", "line"), "ls_tp1_pct": float(os.getenv("LS_TP1_PCT", "50")), "ls_tp1_at": float(os.getenv("LS_TP1_AT", "50")), "ls_be": os.getenv("LS_BE", "true"),
+        "ls_max_entries": int(os.getenv("LS_MAX_ENTRIES", "3")), "ls_autostart": os.getenv("LS_AUTOSTART", "true"),
         # ===== Strong Recovery Zones (entry_mode recovery_zones) =====
         "rz_resolution": os.getenv("RZ_RESOLUTION", "5m"), "rz_zone_resolution": os.getenv("RZ_ZONE_RESOLUTION", "same"), "rz_zone_tp": os.getenv("RZ_ZONE_TP", "true"), "rz_autostart": os.getenv("RZ_AUTOSTART", "true"), "rz_sl_mode": os.getenv("RZ_SL_MODE", "usd"), "rz_sl_buf_pct": float(os.getenv("RZ_SL_BUF_PCT", "0.05")), "rz_tp1_pct": float(os.getenv("RZ_TP1_PCT", "50")), "rz_be_plus_usd": float(os.getenv("RZ_BE_PLUS_USD", "0.2")), "rz_alternate": os.getenv("RZ_ALTERNATE", "false"), "rz_sl_usd": float(os.getenv("RZ_SL_USD", "0")), "rz_tp_usd": float(os.getenv("RZ_TP_USD", "0")),
         "rz_side": os.getenv("RZ_SIDE", "both"),
@@ -1282,6 +1288,7 @@ _STRATEGY_STATE_RESETS = {
     "mf_winkel": ("greenblock", "_ea_reset_state"),
     "winkel3": ("greenblock", "_ea_reset_state"),
     "winkel_kombi": ("greenblock", "_ea_reset_state"),
+    "liq_scalp": ("greenblock", "_ea_reset_state"),
     "block_ema": ("greenblock", "_ea_reset_state"),
     "pivot_reversal": ("pivot", "_pv_reset_state"),
     "lsob": ("lsob", "_lb_reset_state"),
@@ -2421,6 +2428,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <option value="ema_target">EMA Target (Kreuzung zweier wählbarer EMAs = Buy/Sell, optional TP1 mit SL auf Einstieg)</option>
       <option value="tmo_scalper">TMO Scalper (True Momentum Oscillator auf 3 Zeitrahmen: jedes BUY kauft, erstes SELL dreht, ab X $ SL auf Einstieg)</option>
       <option value="mf_winkel">MF Winkel (Moneyflow-Winkel: Geldfluss-Steigung als Winkel, Wechsel Long/Short, Teilprofit TP1, SL auf Einstieg + Puffer)</option>
+      <option value="liq_scalp">Liquidity Scalping (Schluss jenseits der blauen/roten Linie + Histogramm; SL am Swing, TP auf der Gegenlinie, TP1 in der Mitte, mehrere Einstiege)</option>
       <option value="winkel_kombi">Winkel Kombi (wie im Pine-Skript: alle gewählten Winkel grün = BUY, alle rot = SELL, Position dreht; optional TP1, SL, schneller Wechsel)</option>
       <option value="winkel3">Winkel 3 (Moneyflow-, Wellenanker- und Stochastic-Winkel: alle 3 über +X Long, alle 3 unter -X Short, Ausstieg wenn ein Winkel die Farbe wechselt)</option>
       <option value="recovery_zones">Strong Recovery Zones (Pivot-Zonen, Signal bei Sweep-Reclaim oder Rejection mit Score, ◆ bestätigte Holds; Gegensignal wechselt)</option>
@@ -3171,6 +3179,25 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div data-mode="tmo_scalper"><label>Ab $ Gewinn der Position: SL auf den Einstieg (0 = aus)</label><input type="number" step="0.1" min="0" id="tm_be_usd"></div>
   <div data-mode="tmo_scalper"><label>Richtung</label><select class="cfg" id="tm_direction"><option value="both">Long + Short</option><option value="long">Nur Long</option><option value="short">Nur Short</option></select></div>
   <div data-mode="tmo_scalper"><label>Nach Deploy/Neustart selbst starten</label><select class="cfg" id="tm_autostart"><option value="true">Ja</option><option value="false">Nein</option></select></div>
+  <div data-mode="liq_scalp" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">💧 <b>Liquidity Scalping</b> (Pine-Skript „Liquidity Scalping Indikator“): <b>BUY</b>, wenn eine Kerze <b>unter der roten Linie</b> schließt, das Histogramm <b>grün</b> ist und (optional) der Kurs im <b>Discount</b> liegt; <b>SELL</b> spiegelbildlich über der blauen Linie bei rotem Histogramm im Premium. <b>SL</b> = Swing der letzten 3 Kerzen ± ATR × Puffer. <b>TP</b> auf der Gegenseite (Long: blaue Linie, Short: rote Linie). <b>TP1</b> optional in der Mitte zwischen Einstieg und TP (Teilverkauf), danach SL auf den Einstieg. Mehrere Einstiege in dieselbe Richtung möglich (SL/TP bleiben die des ersten Einstiegs). Ein Gegensignal während einer Position wird ignoriert. Das Histogramm nutzt das <b>Volumen-Delta</b> (die Coinbase-Premium-Quelle des Skripts fehlt).</div>
+  <div data-mode="liq_scalp"><label>Zeitrahmen der Signale (Chart-Zeitrahmen)</label><select class="cfg" id="ls_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="2m">2 Minuten</option><option value="3m">3 Minuten</option><option value="4m">4 Minuten</option><option value="5m">5 Minuten</option><option value="6m">6 Minuten</option><option value="7m">7 Minuten</option><option value="8m">8 Minuten</option><option value="9m">9 Minuten</option><option value="10m">10 Minuten</option><option value="12m">12 Minuten</option><option value="15m">15 Minuten</option><option value="20m">20 Minuten</option><option value="30m">30 Minuten</option><option value="45m">45 Minuten</option><option value="1h">1 Stunde</option><option value="2h">2 Stunden</option><option value="3h">3 Stunden</option><option value="4h">4 Stunden</option></select></div>
+  <div data-mode="liq_scalp"><label>Richtung</label><select class="cfg" id="ls_direction"><option value="both">Beide</option><option value="long">Nur Long</option><option value="short">Nur Short</option></select></div>
+  <div data-mode="liq_scalp"><label>Max. Einstiege je Position (1 = kein Aufstocken; jedes weitere Signal in dieselbe Richtung kauft mit der vollen Margin nach)</label><input type="number" step="1" min="1" max="20" id="ls_max_entries"></div>
+  <div data-mode="liq_scalp"><label>Take Profit</label><select class="cfg" id="ls_tp_mode"><option value="line">Gegenlinie (Long: blaue, Short: rote Linie)</option><option value="pine">Wie im Pine: die weiter entfernte von Gegenlinie und CRV</option></select></div>
+  <div data-mode="liq_scalp"><label>TP1 Teilverkauf % in der Mitte zwischen Einstieg und TP (0 = kein TP1; der Rest läuft bis TP, SL danach auf Einstieg)</label><input type="number" step="1" min="0" max="99" id="ls_tp1_pct"></div>
+  <div data-mode="liq_scalp"><label>TP1-Lage: % des Weges vom Einstieg zum TP (50 = genau die Mitte)</label><input type="number" step="1" min="1" max="99" id="ls_tp1_at"></div>
+  <div data-mode="liq_scalp"><label>Nach TP1: SL auf den Einstieg</label><select class="cfg" id="ls_be"><option value="true">Ja</option><option value="false">Nein</option></select></div>
+  <div data-mode="liq_scalp"><label>SL-Puffer × ATR (SL = Swing der letzten 3 Kerzen ∓ ATR(14) × Puffer)</label><input type="number" step="0.1" min="0" id="ls_sl_buf"></div>
+  <div data-mode="liq_scalp"><label>Mindest-CRV (nur im TP-Modus „Wie im Pine“)</label><input type="number" step="0.5" min="0.5" id="ls_rr"></div>
+  <div data-mode="liq_scalp"><label>Blaue/rote Linie: Kerzen</label><input type="number" step="1" min="2" id="ls_line_len"></div>
+  <div data-mode="liq_scalp"><label>Linien glätten (1 = aus)</label><input type="number" step="1" min="1" max="50" id="ls_smooth"></div>
+  <div data-mode="liq_scalp"><label>Lila Linie (Major): Kerzen (nur Anzeige „VOLL“)</label><input type="number" step="1" min="10" max="5000" id="ls_major_len"></div>
+  <div data-mode="liq_scalp"><label>Long nur im Discount, Short nur im Premium</label><select class="cfg" id="ls_use_pd"><option value="true">Ja</option><option value="false">Nein</option></select></div>
+  <div data-mode="liq_scalp"><label>Premium/Discount-Range: Kerzen</label><input type="number" step="1" min="50" max="5000" id="ls_range_len"></div>
+  <div data-mode="liq_scalp"><label>Histogramm: Vergleichszeitraum</label><input type="number" step="1" min="20" max="2000" id="ls_norm_len"></div>
+  <div data-mode="liq_scalp"><label>Histogramm: Grün ab</label><input type="number" step="1" min="0" max="100" id="ls_green"></div>
+  <div data-mode="liq_scalp"><label>Histogramm: Rot unter</label><input type="number" step="1" min="0" max="100" id="ls_red"></div>
+  <input type="hidden" id="ls_autostart" value="true">
   <div data-mode="winkel_kombi" style="grid-column:1/-1; font-size:12px; color:var(--text-dim); padding:6px 0;">🧩 <b>Winkel Kombi</b> (Hintergrund-Signal aus dem Wellenanker-Skript): Wähle die Winkel (Moneyflow, Wellenanker, Stochastic, 9-EMA). <b>BUY</b>, sobald alle gewählten Winkel grün sind (über +Grad), <b>SELL</b>, sobald alle rot sind (unter -Grad). Es bleibt BUY, bis das erste SELL kommt, und umgekehrt: die Position dreht beim Signal direkt (Einstieg zum Schlusskurs der Kerze). Optional <b>TP1</b> (Teilverkauf, danach SL auf Einstieg), fester <b>SL</b> und <b>Schneller Wechsel</b> (dreht schon, wenn der erste Winkel die Farbe wechselt).</div>
   <div data-mode="winkel_kombi"><label>Zeitrahmen der Signale (Chart-Zeitrahmen)</label><select class="cfg" id="wk_resolution"><option value="5s">5 Sekunden</option><option value="10s">10 Sekunden</option><option value="15s">15 Sekunden</option><option value="30s">30 Sekunden</option><option value="45s">45 Sekunden</option><option value="1m">1 Minute</option><option value="2m">2 Minuten</option><option value="3m">3 Minuten</option><option value="4m">4 Minuten</option><option value="5m">5 Minuten</option><option value="6m">6 Minuten</option><option value="7m">7 Minuten</option><option value="8m">8 Minuten</option><option value="9m">9 Minuten</option><option value="10m">10 Minuten</option><option value="12m">12 Minuten</option><option value="15m">15 Minuten</option><option value="20m">20 Minuten</option><option value="30m">30 Minuten</option><option value="45m">45 Minuten</option><option value="1h">1 Stunde</option><option value="2h">2 Stunden</option><option value="3h">3 Stunden</option><option value="4h">4 Stunden</option></select></div>
   <div data-mode="winkel_kombi"><label>Winkel: Moneyflow zählt</label><select class="cfg" id="wk_use_mf"><option value="true">An</option><option value="false">Aus</option></select></div>
@@ -5679,6 +5706,64 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 </div>
 </div>
 
+<div data-mode-section="liq_scalp" style="display:none;">
+<h2 class="section-title">🎲 Liquidity Scalping Monte-Carlo (Werte frei variieren)</h2>
+<div class="panel-card">
+  <div style="font-size:13px; color:var(--text-dim); margin-bottom:12px;">
+    Hake an, <b>welche Werte</b> zufällig variiert werden sollen, und gib je einen Bereich an. Alles, was nicht angehakt ist, bleibt wie in den Einstellungen oben (Zeitrahmen, Richtung, Margin, Hebel, Linien-/Histogramm-Werte). Die aktuellen Einstellungen laufen immer als <b>Referenz</b> mit. Der Test läuft über Linien-Länge, Glättung, Histogramm-Schwellen, SL-Puffer, TP1 und die Zahl der Einstiege. SL-Puffer und TP1 % dürfen 0 sein (= aus). Das Histogramm nutzt nur das Volumen-Delta.
+    <b>Gegen Überanpassung:</b> die ersten 70 % sind „Training“, die letzten 30 % „Test“; „robust“ heißt: in Training UND Test im Plus. Achte auf eine <b>breite Hochebene</b> guter Werte, nicht auf einzelne Spitzen. Zeitlimit etwa 70 Sekunden.
+  </div>
+  <table style="margin-bottom:12px;">
+    <thead><tr><th>Variieren</th><th>Wert</th><th>von</th><th>bis</th></tr></thead>
+    <tbody>
+    <tr><td><input type="checkbox" id="lsmc-on-line_len" checked></td><td>Linien-Kerzen (blaue/rote Linie)</td>
+      <td><input type="number" step="any" id="lsmc-min-line_len" value="24" style="width:80px;"></td>
+      <td><input type="number" step="any" id="lsmc-max-line_len" value="96" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="lsmc-on-smooth"></td><td>Linien glätten</td>
+      <td><input type="number" step="any" id="lsmc-min-smooth" value="1" style="width:80px;"></td>
+      <td><input type="number" step="any" id="lsmc-max-smooth" value="16" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="lsmc-on-green"></td><td>Histogramm: Grün ab (5er-Stufen)</td>
+      <td><input type="number" step="any" id="lsmc-min-green" value="55" style="width:80px;"></td>
+      <td><input type="number" step="any" id="lsmc-max-green" value="80" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="lsmc-on-red"></td><td>Histogramm: Rot unter (5er-Stufen)</td>
+      <td><input type="number" step="any" id="lsmc-min-red" value="20" style="width:80px;"></td>
+      <td><input type="number" step="any" id="lsmc-max-red" value="45" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="lsmc-on-sl_buf" checked></td><td>SL-Puffer × ATR (0,1-Stufen)</td>
+      <td><input type="number" step="any" id="lsmc-min-sl_buf" value="0" style="width:80px;"></td>
+      <td><input type="number" step="any" id="lsmc-max-sl_buf" value="0.6" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="lsmc-on-rr"></td><td>Mindest-CRV (nur im TP-Modus „wie Pine“, 0,5-Stufen)</td>
+      <td><input type="number" step="any" id="lsmc-min-rr" value="1" style="width:80px;"></td>
+      <td><input type="number" step="any" id="lsmc-max-rr" value="5" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="lsmc-on-tp1_pct" checked></td><td>TP1 Teilverkauf % (0 = kein TP1, 10er-Stufen)</td>
+      <td><input type="number" step="any" id="lsmc-min-tp1_pct" value="0" style="width:80px;"></td>
+      <td><input type="number" step="any" id="lsmc-max-tp1_pct" value="90" style="width:80px;"></td></tr>
+    <tr><td><input type="checkbox" id="lsmc-on-max_entries" checked></td><td>Max. Einstiege (Aufstocken)</td>
+      <td><input type="number" step="any" id="lsmc-min-max_entries" value="1" style="width:80px;"></td>
+      <td><input type="number" step="any" id="lsmc-max-max_entries" value="5" style="width:80px;"></td></tr>
+  </tbody>
+  </table>
+  <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:12px;">
+    <div><label>Zeitraum (Tage)</label><input type="number" step="1" id="lsmc-days" value="30" style="width:90px;"></div>
+    <div><label>Durchläufe (max. 1000)</label><input type="number" step="50" min="1" max="1000" id="lsmc-runs" value="400" style="width:90px;"></div>
+    <div><label>Zufalls-Seed (leer = zufällig)</label><input type="number" step="1" id="lsmc-seed" style="width:110px;"></div>
+    <div><label>bis Seed (leer = nur einer, max. 20 Seeds)</label><input type="number" step="1" id="lsmc-seed-to" style="width:110px;"></div>
+    <div><label>Robustheits-Check: beste N ausschließen</label><input type="number" step="1" min="0" id="lsmc-exclude-top-n" value="1" style="width:90px;"></div>
+    <div><label>Max. Drawdown $ (0 = egal)</label><input type="number" step="1" min="0" id="lsmc-max-dd" value="0" style="width:90px;"></div>
+    <button id="btn-ls-mc" style="padding:12px 24px;">🎲 Monte-Carlo starten</button>
+  </div>
+  <div id="lsmc-status" style="color:var(--text-dim); font-size:13px;"></div>
+  <div id="lsmc-baseline" style="color:var(--text-dim); font-size:13px; margin-top:6px;"></div>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="lsmc-lowdd-title">🧯 Geringes Risiko (nur Gewinn-Kombinationen, sortiert nach PnL / Max-Drawdown)</h3>
+  <table id="lsmc-lowdd-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="lsmc-robust-title">🛡️ Robuste Kombinationen (Training UND Test im Plus, sortiert nach Test-PnL)</h3>
+  <table id="lsmc-robust-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="lsmc-top-title">📈 Die 30 besten Kombinationen (nach Gesamt-PnL)</h3>
+  <table id="lsmc-top-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+  <h3 style="margin-top:20px; font-size:14px; color:var(--text-dim); display:none;" id="lsmc-worst-title">📉 Die 20 schlechtesten Werte (nach PnL, unabhängig von der Trade-Anzahl)</h3>
+  <table id="lsmc-worst-table" style="display:none; margin-top:8px;"><thead></thead><tbody></tbody></table>
+</div>
+</div>
+
 <div data-mode-section="mf_winkel" style="display:none;">
 <h2 class="section-title">🕒 MF Winkel Zeitrahmen-Test</h2>
 <div class="panel-card">
@@ -6123,6 +6208,8 @@ const ET_NUM = ['et_fast', 'et_slow', 'et_tp1_usd', 'et_tp1_pct', 'et_be_plus_us
 const ET_SEL = ['et_direction', 'et_autostart', 'et_signal', 'et_pre', 'et_exit'];
 const MW_NUM = ['mw_wa_n1', 'mw_wa_n2', 'mw_wa_sig', 'mw_wa_scale', 'mw_len', 'mw_scale', 'mw_lookback', 'mw_factor', 'mw_smooth', 'mw_deg', 'mw_tp1_usd', 'mw_tp1_pct', 'mw_be_plus_usd', 'mw_sl_usd'];
 const W3_NUM = ['w3_ema_len', 'w3_len', 'w3_scale', 'w3_wa_n1', 'w3_wa_n2', 'w3_wa_sig', 'w3_wa_scale', 'w3_k_len', 'w3_k_smooth', 'w3_lookback', 'w3_factor', 'w3_smooth', 'w3_deg', 'w3_exit_deg', 'w3_sl_usd'];
+const LS_NUM = ['ls_line_len', 'ls_major_len', 'ls_range_len', 'ls_smooth', 'ls_norm_len', 'ls_green', 'ls_red', 'ls_rr', 'ls_sl_buf', 'ls_tp1_pct', 'ls_tp1_at', 'ls_max_entries'];
+const LS_SEL = ['ls_resolution', 'ls_direction', 'ls_use_pd', 'ls_tp_mode', 'ls_be', 'ls_autostart'];
 const WK_NUM = ['wk_lookback', 'wk_factor', 'wk_smooth', 'wk_deg', 'wk_tp1_usd', 'wk_tp1_pct', 'wk_sl_usd', 'wk_trail_usd', 'wk_stall_bars', 'wk_xema_len', 'wk_sq_len'];
 const WK_SEL = ['wk_resolution', 'wk_use_mf', 'wk_use_wa', 'wk_use_st', 'wk_use_ema', 'wk_use_sq', 'wk_fast', 'wk_instant', 'wk_heikin', 'wk_ema_exit', 'wk_autostart'];
 const W3_SEL = ['w3_mode', 'w3_use_ema', 'w3_use_mf', 'w3_use_wa', 'w3_use_st', 'w3_resolution', 'w3_direction', 'w3_autostart'];
@@ -6522,6 +6609,7 @@ const OV_DEF = [
   ['et_fast','EMA Target: schnelle EMA','#22d3ee',true], ['et_slow','EMA Target: langsame EMA','#f59e0b',true],
       ['et_xfast','EMA Target: Ausstiegs-EMA schnell','#f472b6',true],
       ['et_xslow','EMA Target: Ausstiegs-EMA langsam','#a78bfa',true],
+  ['ls_blue','Liquidity Scalping: blaue Linie','#3c82ff',true], ['ls_red','Liquidity Scalping: rote Linie','#ff5a5a',true], ['ls_mh','Liquidity Scalping: Major High','#a855f7',true], ['ls_ml','Liquidity Scalping: Major Low','#a855f7',true], ['ls_eq','Liquidity Scalping: Range-Mitte','#e5e7eb',true],
   ['hk_mid','Hoss: VWAP-Mittellinie','#b7b7b7',true], ['hk_midlo','Hoss: Band um Mittellinie unten (Long-TP1)','#60a5fa',true], ['hk_midhi','Hoss: Band um Mittellinie oben (Short-TP1)','#60a5fa',true],
   ['hk_up2','Hoss: Upper Dev 2','#b20000',true], ['hk_lo2','Hoss: Lower Dev 2','#008000',true], ['hk_up3','Hoss: Upper Dev 3','#ff6666',true], ['hk_lo3','Hoss: Lower Dev 3','#00cc00',true]];
 let OV = {};
@@ -8676,6 +8764,89 @@ document.getElementById('btn-wk-mc').addEventListener('click', async () => {
 });
 
 
+const LS_MC_PARAMS = [["line_len", "ls_line_len", "Linien-Kerzen"], ["smooth", "ls_smooth", "Glättung"], ["green", "ls_green", "Grün ab"], ["red", "ls_red", "Rot unter"], ["sl_buf", "ls_sl_buf", "SL-Puffer × ATR"], ["rr", "ls_rr", "Mindest-CRV"], ["tp1_pct", "ls_tp1_pct", "TP1 %"], ["max_entries", "ls_max_entries", "Max. Einstiege"]];
+window.lsMcData = {lowdd: [], robust: [], top: [], worst: []};
+window.lsMcVaried = [];
+const lsMcHead = (withRatio) => LS_MC_PARAMS.filter(p => window.lsMcVaried.includes(p[1])).map(p => `<th class="sortable" data-key="${p[1]}">${p[2]} ⇅</th>`).join('')
+  + '<th class="sortable" data-key="trades">Trades ⇅</th><th class="sortable" data-key="win_rate_pct">Trefferquote ⇅</th><th class="sortable" data-key="total_pnl_usd">PnL $ ⇅</th><th class="sortable" data-key="total_pnl_excl_top_n_usd">PnL ohne beste N $ ⇅</th><th class="sortable" data-key="pnl_train">PnL Training $ ⇅</th><th class="sortable" data-key="pnl_test">PnL Test $ ⇅</th><th class="sortable" data-key="trades_test">Trades Test ⇅</th><th class="sortable" data-key="max_drawdown_usd">Max DD $ ⇅</th>'
+  + (withRatio ? '<th class="sortable" data-key="pnl_dd_ratio">PnL / DD ⇅</th>' : '') + '<th></th>';
+const lsMcRowHtml = (r) => {
+  const vk = LS_MC_PARAMS.filter(p => window.lsMcVaried.includes(p[1])).map(p => p[1]);
+  const apply = {}; vk.forEach(k => { apply[k] = r[k]; });
+  return `<tr>${vk.map(k => `<td>${r[k]}</td>`).join('')}
+    <td>${r.trades}</td><td>${r.win_rate_pct}%</td>
+    <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
+    <td class="${r.total_pnl_excl_top_n_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_excl_top_n_usd}</td>
+    <td class="${r.pnl_train >= 0 ? 'green' : 'red'}">${r.pnl_train}</td>
+    <td class="${r.pnl_test >= 0 ? 'green' : 'red'}">${r.pnl_test}</td>
+    <td>${r.trades_test}</td><td>${r.max_drawdown_usd}</td>
+    ${r.pnl_dd_ratio !== undefined ? `<td>${r.pnl_dd_ratio}</td>` : ''}
+    ${applyBtn(apply)}
+  </tr>`;
+};
+const lsMcKinds = ['lowdd', 'robust', 'top', 'worst'];
+document.getElementById('btn-ls-mc').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-ls-mc');
+  const statusEl = document.getElementById('lsmc-status');
+  const baseEl = document.getElementById('lsmc-baseline');
+  const sweepSymbol = currentSymbol;
+  const vary = {};
+  LS_MC_PARAMS.forEach(p => {
+    if (document.getElementById(`lsmc-on-${p[0]}`).checked) {
+      vary[p[0]] = [parseFloat(document.getElementById(`lsmc-min-${p[0]}`).value), parseFloat(document.getElementById(`lsmc-max-${p[0]}`).value)];
+    }
+  });
+  if (!Object.keys(vary).length) { statusEl.innerText = '❌ Bitte mindestens einen Wert zum Variieren anhaken.'; return; }
+  const payload = {
+    strategy: 'ls', vary, days: parseInt(document.getElementById('lsmc-days').value) || 60,
+    runs: parseInt(document.getElementById('lsmc-runs').value) || 200,
+    seed: document.getElementById('lsmc-seed').value,
+    exclude_top_n: parseInt(document.getElementById('lsmc-exclude-top-n').value) || 0,
+    max_dd_usd: parseFloat(document.getElementById('lsmc-max-dd').value) || 0,
+    config: buildConfigPayload(),
+  };
+  btn.disabled = true;
+  lsMcKinds.forEach(k => { document.getElementById(`lsmc-${k}-table`).style.display = 'none'; document.getElementById(`lsmc-${k}-title`).style.display = 'none'; });
+  baseEl.innerText = '';
+  statusEl.innerText = `⏳ Lade Kerzen und teste die Zufalls-Kombinationen...`;
+  try {
+    const s1 = parseInt(payload.seed), s2 = parseInt(document.getElementById('lsmc-seed-to').value);
+    const seeds = (!isNaN(s1) && !isNaN(s2) && s2 > s1) ? Array.from({length: Math.min(s2 - s1 + 1, 20)}, (_, i) => s1 + i) : [payload.seed];
+    let data = null;
+    for (let si = 0; si < seeds.length; si++) {
+      if (seeds.length > 1) statusEl.innerText = `⏳ Seed ${seeds[si]} (${si + 1} von ${seeds.length})...`;
+      const res = await fetch(`/api/gb_mc?symbol=${sweepSymbol}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...payload, seed: seeds[si]})});
+      const d = await res.json();
+      if (sweepSymbol !== currentSymbol) return;
+      if (d.error) { data = d; break; }
+      data = si === 0 ? d : wdMergeMc(data, d);
+    }
+    if (seeds.length > 1 && data && !data.error) data.note = `Seeds ${seeds[0]} bis ${seeds[seeds.length - 1]} zusammengeführt (Listen = die besten über alle Seeds, doppelte Kombinationen entfernt). ` + (data.note || '');
+    if (data.error) {
+      statusEl.innerText = `❌ ${data.error}`;
+    } else {
+      statusEl.innerText = `${data.combos_tested} von ${data.combos_requested} Kombinationen getestet auf ${data.candles_processed} Kerzen (${data.actual_days_covered} Tage geladen, getestet wird das Fenster der letzten ${data.usable_days} Tage - der Rest ist Einlaufzeit; ${data.resolution}, Ausstieg ${data.exit_mode}) - ${data.profitable_pct}% der Kombinationen (mit mind. ${data.min_reliable_trades} Trades) im Plus, Median ${data.median_pnl_usd} $. Test = letzte ${data.test_fraction_pct}% des Zeitraums. ${data.note ? data.note + ' ' : ''}Robust (Training UND Test im Plus): ${data.robust_count}. Gewinn-Kombinationen${data.max_dd_limit > 0 ? ' mit Max-DD ≤ ' + data.max_dd_limit + ' $' : ''}: ${data.lowdd_count}.`;
+      const b = data.baseline;
+      baseEl.innerText = `Referenz (aktuelle Einstellungen): ${b.trades} Trades, PnL ${b.total_pnl_usd} $ (Training ${b.pnl_train} / Test ${b.pnl_test}), Max DD ${b.max_drawdown_usd} $`;
+      window.lsMcVaried = data.varied || [];
+      window.lsMcData = {lowdd: data.lowdd_results || [], robust: data.robust_results || [], top: data.results || [], worst: data.worst_results || []};
+      lsMcKinds.forEach(k => {
+        document.querySelector(`#lsmc-${k}-table thead`).innerHTML = `<tr>${lsMcHead(k === 'lowdd')}</tr>`;
+        makeSortableTable(`lsmc-${k}-table`, () => window.lsMcData[k], lsMcRowHtml)();
+        if (window.lsMcData[k].length) {
+          document.getElementById(`lsmc-${k}-table`).style.display = '';
+          document.getElementById(`lsmc-${k}-title`).style.display = '';
+        }
+      });
+    }
+  } catch (e) {
+    if (sweepSymbol !== currentSymbol) return;
+    statusEl.innerText = `❌ Fehler: ${e}`;
+  }
+  if (sweepSymbol === currentSymbol) btn.disabled = false;
+});
+
+
 const mwTfRowHtml = (r) => `<tr${r.current ? ' style="outline:1px solid #1fcf6e;"' : ''}>
     <td>${r.resolution}${r.current ? ' (aktuell)' : ''}</td><td>${r.trades}</td><td>${r.win_rate_pct}%</td>
     <td class="${r.total_pnl_usd >= 0 ? 'green' : 'red'}">${r.total_pnl_usd}</td>
@@ -9712,6 +9883,8 @@ async function refresh() {
     W3_NUM.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id]; });
     W3_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
     WK_NUM.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id]; });
+    LS_NUM.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id]; });
+    LS_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
     WK_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
     PH_NUM.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = data.config[id]; });
     PH_SEL.forEach(id => { const el = document.getElementById(id); if (el && data.config[id] !== undefined && data.config[id] !== null) el.value = String(data.config[id]).toLowerCase(); });
@@ -10387,6 +10560,8 @@ function buildConfigPayload() {
     ...Object.fromEntries(W3_SEL.map(id => [id, document.getElementById(id).value])),
     ...Object.fromEntries(WK_NUM.map(id => [id, parseFloat(document.getElementById(id).value) || 0])),
     ...Object.fromEntries(WK_SEL.map(id => [id, document.getElementById(id).value])),
+    ...Object.fromEntries(LS_NUM.map(id => [id, parseFloat(document.getElementById(id).value) || 0])),
+    ...Object.fromEntries(LS_SEL.map(id => [id, document.getElementById(id).value])),
     ...Object.fromEntries(PH_NUM.map(id => [id, parseFloat(document.getElementById(id).value) || 0])),
     ...Object.fromEntries(PH_SEL.map(id => [id, document.getElementById(id).value])),
     bk_resolution: getResolutionField('bk_resolution'),
@@ -11015,6 +11190,7 @@ async def handle_config_update(request):
                 "zl_flip_on_exit", "zl_sl_mode", "zl_sl_trail", "zl_sl_usd", "zl_tp1_usd", "zl_tp1_pct", "zl_tp2_usd", "zl_tp2_pct",
                 "dv_sl_cooldown_seconds", "gb_real_entry", "gb_sl_fill", "ea_instant", "ea_alternate", "ea_heikin", "bk_resolution", "et_resolution", "et_direction", "et_autostart", "et_signal", "et_fast", "et_slow", "et_tp1_usd", "et_tp1_pct", "et_be_plus_usd", "et_sl_usd", "tm_resolution", "tm_tf2", "tm_tf3", "tm_len", "tm_calc", "tm_smooth", "tm_ob", "tm_os", "tm_src", "tm_ext1", "tm_ext2", "tm_first", "tm_stack", "tm_max_entries", "tm_be_usd", "tm_sl_usd", "tm_chart_tf",
                 "wk_resolution", "wk_lookback", "wk_factor", "wk_smooth", "wk_deg", "wk_use_mf", "wk_use_wa", "wk_use_st", "wk_use_ema", "wk_use_sq", "wk_sq_len", "wk_tp1_usd", "wk_tp1_pct", "wk_sl_usd", "wk_trail_usd", "wk_stall_bars", "wk_ema_exit", "wk_xema_len", "wk_fast", "wk_instant", "wk_heikin", "wk_autostart",
+                "ls_resolution", "ls_direction", "ls_line_len", "ls_major_len", "ls_range_len", "ls_smooth", "ls_use_pd", "ls_norm_len", "ls_green", "ls_red", "ls_rr", "ls_sl_buf", "ls_tp_mode", "ls_tp1_pct", "ls_tp1_at", "ls_be", "ls_max_entries", "ls_autostart",
                 "w3_mode", "w3_use_ema", "w3_ema_len", "w3_use_mf", "w3_use_wa", "w3_use_st", "w3_resolution", "w3_len", "w3_scale", "w3_wa_n1", "w3_wa_n2", "w3_wa_sig", "w3_wa_scale", "w3_k_len", "w3_k_smooth", "w3_lookback", "w3_factor", "w3_smooth", "w3_deg", "w3_exit_deg", "w3_sl_usd", "w3_direction", "w3_autostart", "mw_resolution", "mw_source", "mw_wa_n1", "mw_wa_n2", "mw_wa_sig", "mw_wa_scale", "mw_wa_line", "mw_len", "mw_scale", "mw_4h", "mw_lookback", "mw_factor", "mw_smooth", "mw_deg", "mw_tp1_usd", "mw_tp1_pct", "mw_be_plus_usd", "mw_sl_usd", "mw_direction", "mw_autostart", "tm_direction", "tm_autostart", "et_cross_buf", "et_exit", "et_exit_fast", "et_exit_slow", "et_pre", "et_pre_gap", "et_pre_speed", "ph_resolution", "ph_exit", "ph_direction", "ph_alternate", "ph_autostart", "ph_rsi_len", "ph_lvl_low", "ph_lvl_high", "ph_req_both", "ph_piv_left", "ph_piv_right", "ph_max_gap", "ph_max_wait", "ph_big_pt", "ph_sl_usd", "ph_tp_mode", "ph_tp_usd", "ph_tp1_usd", "ph_tp2_usd", "ph_tp3_usd", "ph_tp1_pct", "ph_tp2_pct", "ph_be_usd", "ph_be_plus_usd", "bk_level", "bk_sl0_on", "bk_trigger", "bk_skip_past", "bk_real_entry", "bk_sl_fill", "bk_invert", "bk_exec", "bk_be_min", "bk_sl_usd", "bk_inv_sl_mult", "bk_be_plus_usd", "bk_nt_ny", "bk_nt_asia", "bk_nt_aus", "bk_nt_lon", "bk_nt_before", "bk_nt_after", "bk_ema_len", "bk_tp1_pct", "bk_tp2_pct", "bk_tp3_pct", "bk_instant", "bk_only_flip", "bk_fine_shift", "bk_width_g", "bk_width_y", "bk_hit_mode", "bk_autostart", "rz_resolution", "rz_sl_mode", "rz_sl_buf_pct", "rz_autostart", "rz_trade_recl", "rz_trade_rej", "rz_strong_min", "rz_trade_hold", "rz_zone_resolution", "rz_zone_tp", "rz_tp1_pct", "rz_be_plus_usd", "rz_sl_usd", "rz_tp_usd", "rz_left", "rz_right", "rz_min_vol", "rz_vol_hi_len", "rz_height_atr", "rz_min_h", "rz_max_h", "rz_atr_len", "rz_max_zones", "rz_max_life", "rz_merge_atr", "rz_break_tol", "rz_rec_atr", "rz_test_win", "rz_sweep_atr", "rz_wick_min", "rz_rsi_len", "rz_rsi_win", "rz_rsi_os", "rz_rsi_ob", "rz_w_vol", "rz_w_dep", "rz_w_def", "rz_w_swp", "rz_sweep_norm", "rz_decay_bars", "rz_decay_floor", "rz_sig_min", "rz_sig_zone_min", "rz_vol_len", "rz_depth_ref", "rz_disp_ref", "rz_vol_ref", "rz_tw_depth", "rz_tw_wick", "rz_tw_vol", "rz_tw_base", "rz_tw_disp", "rz_tw_speed", "rz_alternate", "rz_side", "rz_height_mode", "rz_flip", "rz_reclaim", "rz_rsi_on", "rz_decay_on", "hk_resolution", "hk_ema_len", "hk_lookback", "hk_factor", "hk_entry_deg", "hk_sl_usd", "hk_alternate", "hk_be_half", "hk_mid_band_pct", "hk_sl_mode", "hk_sl_buf_pct", "hk_tp1_pct", "hk_cloud_look", "hk_length", "hk_rsi_len", "hk_rsi_hi", "hk_rsi_lo", "hk_rsi_look", "hk_wa_lvl", "hk_wa_look", "hk_n1", "hk_n2", "hk_sig", "hk_wscale", "hk_tp_band", "hk_cloud_on", "hk_dev_type", "hk_ls", "hk_beyond3", "hk_rsi_on", "hk_wave_on", "hk_wa_mode", "hk_wsrc", "ea_always_in", "ea_tp_mode", "ea_tp1_usd", "ea_tp2_usd", "ea_tp3_usd", "ea_tp1_pct", "ea_tp2_pct", "ea_be_trigger_usd", "ea_be_plus_usd", "ea_be_deg", "ea_be_after_tp1", "ea_sl_to_tp1_on_tp2", "ea_resolution", "ea_ema_len", "ea_lookback", "ea_factor", "ea_entry_deg", "ea_exit_deg", "ea_atr_len", "ea_exit_mode", "ea_direction", "ea_invert", "ea_sl_usd", "ea_tp_usd", "gg_direction", "gg_level", "gg_fine_shift", "gg_width", "gg_max_entries", "gg_min_profit_usd", "gg_sl_usd", "gg_resolution", "gb_resolution", "gb_level", "gb_invert", "gb_wf_on", "gb_wf_tf", "gb_wf_line", "gb_wf_n1", "gb_wf_n2", "gb_wf_sig", "gb_wf_scale", "gb_ema_len", "gb_only_flip", "gb_instant", "gb_sl_line", "gb_always_in", "gb_be_plus_usd", "gb_sl_line_buf_usd", "gb_fine_shift", "gb_width", "gb_exit_mode", "gb_direction_mode", "gb_sl_usd", "gb_tp_usd", "gb_tp_mode", "gb_tp1_usd", "gb_tp2_usd", "gb_tp3_usd", "gb_tp1_pct", "gb_tp2_pct", "gb_be_trigger_usd", "gb_be_after_tp1", "gb_sl_to_tp1_on_tp2", "gb_sl_cooldown_seconds", "gq_resolution", "gq_htf_resolution", "gq_rsi_len", "gq_ma_len", "gq_buy_level", "gq_sell_level", "gq_direction_mode", "gq_atr_len", "gq_entry_cond", "gq_exit_mode", "gq_sl_mult", "gq_tp1_rr", "gq_tp1_pct", "gq_sl_cooldown_seconds", "pa_resolution", "pa_period1", "pa_mult1", "pa_period2", "pa_mult2", "pa_direction_mode", "pa_wt_exit_enabled", "pa_wt_level", "pa_sl_usd", "pa_tp_usd", "pa_sl_cooldown_seconds", "we_resolution", "we_zone_tf", "we_zone_mode", "we_ema_len", "we_sensitivity", "we_fast_len", "we_slow_len", "we_channel_len", "we_bb_mult", "we_dead_len", "we_dead_mult", "we_exit_mode", "we_direction_mode", "we_sl_usd", "we_tp_usd", "we_sl_cooldown_seconds", "lb_resolution", "lb_pivot_left", "lb_pivot_right", "lb_inval_tol_pct", "lb_retest_tol_pct", "lb_strict_wick", "lb_max_pen_pct", "lb_require_sweep", "lb_box_mode", "lb_entry_mode", "lb_max_age", "lb_direction_mode", "lb_rr", "lb_be_frac", "lb_sl_buffer_pct", "lb_min_risk_pct", "lb_max_risk_pct", "lb_need_reaction", "lb_need_breakout", "lb_need_rejection", "lb_sl_mode", "lb_min_tp_pct", "lb_be_offset_pct", "lb_tp1_pct", "lb_session_on", "lb_session_from", "lb_session_to", "lb_sl_cooldown_seconds", "pv_resolution", "pv_left", "pv_right", "pv_buffer_pct", "pv_candle_type", "pv_renko_mode", "pv_renko_atr_len", "pv_renko_mult", "pv_renko_pct", "pv_exit_mode", "pv_direction_mode", "pv_sl_usd", "pv_tp_usd", "pv_profit_only_close", "pv_tp_mode", "pv_be_trigger_usd", "pv_tp1_usd", "pv_tp2_usd", "pv_tp3_usd", "pv_tp1_pct", "pv_tp2_pct", "pv_be_after_tp1", "pv_sl_to_tp1_on_tp2", "pv_sl_cooldown_seconds", "ar_resolution", "ar_atr_len", "ar_center_inf", "ar_territory_inf", "ar_shock", "ar_drive_len", "ar_persist_len", "ar_min_migration", "ar_persist_inf", "ar_reversal_thr", "ar_overlap_len", "ar_overlap_prot", "ar_exit_mode", "ar_direction_mode", "ar_sl_usd", "ar_tp_usd", "ar_profit_only_close", "ar_tp_mode", "ar_be_trigger_usd", "ar_trail_start_usd", "ar_trail_usd", "ar_tp1_usd", "ar_tp2_usd", "ar_tp3_usd", "ar_tp1_pct", "ar_tp2_pct", "ar_be_after_tp1", "ar_sl_to_tp1_on_tp2", "ar_sl_cooldown_seconds", "mf_resolution", "mf_entry_mode", "mf_early_max", "mf_mom_len", "mf_smooth_len", "mf_exit_mode", "mf_direction_mode", "mf_sl_usd", "mf_tp_usd", "mf_profit_only_close", "mf_tp_mode", "mf_tp1_usd", "mf_tp2_usd", "mf_tp3_usd", "mf_tp1_pct", "mf_tp2_pct", "mf_be_after_tp1", "mf_sl_to_tp1_on_tp2", "mf_sl_cooldown_seconds", "wd_resolution", "wd_src", "wd_n1", "wd_n2", "wd_sig_len", "wd_wave_scale", "wd_line", "wd_pivot_left", "wd_pivot_right", "wd_min_range", "wd_max_range", "wd_div_ob", "wd_div_os", "wd_exit_zone", "wd_entry_type", "wd_cross_zone", "wd_max_entries", "wd_profit_only_close", "wd_add_dist_pct", "wd_add_dist_dir", "wd_tp_mode", "wd_tp1_usd", "wd_tp2_usd", "wd_tp3_usd", "wd_tp1_pct", "wd_tp2_pct", "wd_be_after_tp1", "wd_sl_to_tp1_on_tp2", "wd_use_regular", "wd_use_hidden", "wd_exit_mode", "wd_direction_mode", "wd_sl_usd", "wd_tp_usd", "wd_sl_cooldown_seconds",
                 "vc_resolution","vc_ema_len","vc_source","vc_anchor","vc_band_mult","vc_band_volume","vc_direction_mode","vc_sl_buffer_pct","vc_be_pct","vc_tp_mode","vc_tp_usd","vc_wa_tf","vc_wa_src","vc_wa_n1","vc_wa_n2","vc_wa_sig_len","vc_wa_wave_scale","vc_wa_zone","vc_tp1_on","vc_tp1_rr","vc_tp1_pct","vc_adx_min","vc_adx_len","vc_adx_directional","vc_cross_min_pct","vc_cross_confirm","rlm_resolution","rlm_swing_len","rlm_level_tol","rlm_min_touches","rlm_half_life","rlm_levels_per_side","rlm_min_score","rlm_reject_clv","rlm_cooldown","rlm_sl_usd","rlm_tp_usd","rlm_atr_len","rlm_tp1_r","rlm_tp2_r","rlm_tp3_r","rlm_tp1_close_pct","rlm_tp2_close_pct","rlm_direction_mode","rlm_candle_type","rlm_trend_filter","rlm_trend_tf","rlm_trend_mode","rlm_trend_ilen","rlm_trend_slen","rlm_sl_mode","rlm_be_after_tp1","rlm_reverse",
                 "tfl_resolution", "tfl_trend_tf", "tfl_trend_mode", "tfl_trend_ilen", "tfl_trend_slen", "tfl_direction_mode", "tfl_tp_usd", "tfl_sl_usd", "tfl_max_entries", "tfl_flip_mode",
@@ -11156,6 +11332,7 @@ async def handle_wa_live_chart(request):
     is_mw = cfg.get("entry_mode") == "mf_winkel"
     is_w3 = cfg.get("entry_mode") == "winkel3"
     is_wk = cfg.get("entry_mode") == "winkel_kombi"
+    is_ls = cfg.get("entry_mode") == "liq_scalp"
     is_bk = cfg.get("entry_mode") == "block_ema"
     is_pv = cfg.get("entry_mode") == "pivot_reversal"
     is_lb = cfg.get("entry_mode") == "lsob"
@@ -11166,9 +11343,9 @@ async def handle_wa_live_chart(request):
     is_sa = cfg.get("entry_mode") == "sar_ema"
     tf = request.query.get("tf", "")
     SUBMIN = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "45s": 45}
-    _tm_tf_ok = (is_tm or is_mw or is_w3 or is_wk) and tf in ("1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "12m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h")
+    _tm_tf_ok = (is_tm or is_mw or is_w3 or is_wk or is_ls) and tf in ("1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "12m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h")
     if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d") and tf not in SUBMIN and not _tm_tf_ok:
-        tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("rz_resolution", "5m") if is_rz else cfg.get("ph_resolution", "5m") if is_ph else cfg.get("et_resolution", "5m") if is_et else cfg.get("tm_resolution", "1m") if is_tm else cfg.get("mw_resolution", "5m") if is_mw else cfg.get("w3_resolution", "5m") if is_w3 else cfg.get("wk_resolution", "5m") if is_wk else cfg.get("bk_resolution", "5m") if is_bk else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
+        tf = cfg.get("ea_resolution", "5m") if is_ea else cfg.get("hk_resolution", "5m") if is_hk else cfg.get("rz_resolution", "5m") if is_rz else cfg.get("ph_resolution", "5m") if is_ph else cfg.get("et_resolution", "5m") if is_et else cfg.get("tm_resolution", "1m") if is_tm else cfg.get("mw_resolution", "5m") if is_mw else cfg.get("w3_resolution", "5m") if is_w3 else cfg.get("wk_resolution", "5m") if is_wk else cfg.get("ls_resolution", "5m") if is_ls else cfg.get("bk_resolution", "5m") if is_bk else cfg.get("gg_resolution", "1m") if is_gg else cfg.get("gb_resolution", "5m") if is_gb else cfg.get("pv_resolution", "15m") if is_pv else cfg.get("ar_resolution", "15m") if is_ar else cfg.get("lb_resolution", "15m") if is_lb else cfg.get("mf_resolution", "15m") if is_mf else cfg.get("wd_resolution", "15m") if is_wd else cfg.get("we_resolution", "5m") if is_we else cfg.get("pa_resolution", "5m") if is_pa else cfg.get("zl_resolution", "5m") if is_zl else cfg.get("sa_resolution", "5m") if is_sa else cfg.get("vc_resolution", "15m") if is_vc else cfg.get("rlm_resolution", "5m") if is_rlm else cfg.get("tfl_resolution", "1m") if is_tfl else cfg.get("wa_timeframe", "15m") if is_wa else (cfg.get("mt_resolution", "5m") if is_mt else cfg.get("pm_resolution", "5m") if is_pm else cfg.get("dv_resolution", "5m") if is_dv else cfg.get("gq_resolution", "1m") if is_gq else "5m")
         if tf not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") and tf not in SUBMIN and not re.match(r"^\d{1,4}m$", str(tf)) and not (is_et and re.match(r"^\d{2,4}s$", str(tf)) and int(str(tf)[:-1]) >= 60 and int(str(tf)[:-1]) % 30 == 0):   # eigene Minuten (8m, 24m ...) werden aus 1m-Kerzen zusammengesetzt
             tf = "5m"
     if is_et and re.match(r"^\d{2,4}s$", str(tf)) and tf not in SUBMIN:       # halbe Minuten (90s, 150s ...) aus 1s-Kerzen von Binance
@@ -11176,7 +11353,7 @@ async def handle_wa_live_chart(request):
         data = await _fetch_half(symbol, tf, 600)
         if not data:
             return web.json_response({"ok": False, "reason": f"lädt noch … (1s-Kerzen von Binance für {tf} fehlen)"})
-    elif tf in SUBMIN and (is_hk or is_rz or is_bk or is_ph or is_et or is_mw or is_w3 or is_wk):
+    elif tf in SUBMIN and (is_hk or is_rz or is_bk or is_ph or is_et or is_mw or is_w3 or is_wk or is_ls):
         from hosskombi import hk_fetch_vol
         _vd = await hk_fetch_vol(symbol, tf, 1000, SUBMIN[tf], "spot")
         data = tuple(_vd[:5]) if _vd else None
@@ -11188,7 +11365,7 @@ async def handle_wa_live_chart(request):
         if not data:
             return web.json_response({"ok": False, "reason": f"sammelt noch Sekunden-Kerzen für {tf} … (der Puffer füllt sich nach dem Start; Bot einmal aktiv starten)"})
     else:
-        data = await fetch_candles_binance_multi(symbol, "1m" if (is_tm or is_mw or is_w3 or is_wk) else tf, count_back=1000, market_type=cfg.get("binance_market_type", "spot"))
+        data = await fetch_candles_binance_multi(symbol, "1m" if (is_tm or is_mw or is_w3 or is_wk or is_ls) else tf, count_back=1000, market_type=cfg.get("binance_market_type", "spot"))
     if not data:
         return web.json_response({"ok": False, "reason": "lädt noch … (keine Kerzen erhalten)"})
     ts, o, h, l, c = data
@@ -11205,6 +11382,11 @@ async def handle_wa_live_chart(request):
         payload = await et_chart_payload(symbol, cfg, tf)
         if payload is None:
             return web.json_response({"ok": False, "reason": "lädt noch … (Kerzen fehlen)"})
+    elif is_ls:
+        from liq_scalp import ls_chart_payload
+        payload = await ls_chart_payload(symbol, cfg, tf)
+        if payload is None:
+            return web.json_response({"ok": False, "reason": "lädt noch … (Kerzen mit Volumen fehlen)"})
     elif is_wk:
         from winkel_kombi import wk_chart_payload
         payload = await wk_chart_payload(symbol, cfg, tf)
@@ -11374,7 +11556,7 @@ async def handle_wa_live_chart(request):
     for ln in (payload.pop("vc_lines", None) or []) + (payload.pop("zl_lines", None) or []) + (payload.pop("sa_lines", None) or []) + (payload.pop("gb_lines", None) or []):   # Linien der Strategie
         if ln.get("data"):
             overlays.append(ln)
-    payload.update({"trade_marks": ([] if is_wk else trade_marks), "ok": True, "price": st.get("last_price"), "position": pos, "resolution": tf, "grid": grid, "overlays": overlays, "structure": structure,
+    payload.update({"trade_marks": ([] if (is_wk or is_ls) else trade_marks), "ok": True, "price": st.get("last_price"), "position": pos, "resolution": tf, "grid": grid, "overlays": overlays, "structure": structure,
                     "active": bool(cfg.get("bot_active"))})
     return web.json_response(payload)
 
@@ -11484,6 +11666,9 @@ async def handle_backtest(request):
         elif entry_mode == "mf_winkel":
             from mf_winkel import run_mw_backtest
             _bt_job = run_mw_backtest(symbol, cfg, days, exclude_top_n)
+        elif entry_mode == "liq_scalp":
+            from liq_scalp import run_ls_backtest
+            _bt_job = run_ls_backtest(symbol, cfg, days, exclude_top_n)
         elif entry_mode == "winkel_kombi":
             from winkel_kombi import run_wk_backtest
             _bt_job = run_wk_backtest(symbol, cfg, days, exclude_top_n)
@@ -11979,6 +12164,16 @@ async def handle_gb_montecarlo(request):
             return web.json_response({"error": "PHENOMENON-Test abgebrochen (Zeitlimit) - weniger Durchläufe, kürzeren Zeitraum oder weniger Zeiteinheiten wählen."}, status=504)
         except Exception as e:
             debug_log(f"⚠️ [{symbol}] PHENOMENON-Monte-Carlo fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
+            return web.json_response({"error": f"Monte-Carlo fehlgeschlagen: {e}"}, status=500)
+        return web.json_response(result)
+    if body.get("strategy") == "ls":   # Liquidity Scalping: Monte-Carlo der Werte
+        from liq_scalp import run_ls_montecarlo
+        try:
+            result = await asyncio.wait_for(run_ls_montecarlo(symbol, cfg, days, runs, vary, exclude_top_n, seed, max_dd_usd), timeout=BACKTEST_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            return web.json_response({"error": "Liquidity-Scalping-Test abgebrochen (Zeitlimit) - weniger Durchläufe oder kürzeren Zeitraum wählen."}, status=504)
+        except Exception as e:
+            debug_log(f"⚠️ [{symbol}] Liquidity-Scalping-Monte-Carlo fehlgeschlagen", {"error": str(e), "traceback": traceback.format_exc()})
             return web.json_response({"error": f"Monte-Carlo fehlgeschlagen: {e}"}, status=500)
         return web.json_response(result)
     if body.get("strategy") == "wk":   # Winkel Kombi: Monte-Carlo der Werte
