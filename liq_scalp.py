@@ -60,6 +60,7 @@ def ls_params(cfg):
         "green": M._f(cfg, "ls_green", 65.0), "red": M._f(cfg, "ls_red", 35.0),
         "rr": max(0.5, M._f(cfg, "ls_rr", 3.0)), "sl_buf": max(0.0, M._f(cfg, "ls_sl_buf", 0.2)),
         "sl_mode": sm if sm in ("swing", "fixed", "off") else "swing", "sl_usd": max(0.0, M._f(cfg, "ls_sl_usd", 0.0)),
+        "add_sl": "keep" if str(cfg.get("ls_add_sl", "new")) == "keep" else "new",
         "opp": op if op in ("ignore", "close", "flip") else "close",
         "tp_mode": tm if tm in ("line", "pine") else "line",
         "tp1_pct": max(0.0, min(99.0, M._f(cfg, "ls_tp1_pct", 50.0))),       # Teilverkauf in % (0 = kein TP1)
@@ -255,6 +256,23 @@ def ls_ladder(direction, entry, sl, tp, p):
     return lad
 
 
+def ls_add_levels(st, cfg, target, p_ea):
+    """Live, nach einem Nachkauf: SL neu setzen. Fest ($): gilt fuer die ganze aufgestockte Position (Durchschnittseinstieg x Gesamtgroesse).
+    Swing: je nach Einstellung der SL des neuen Signals oder der alte SL. TP/TP1 bleiben die des ersten Einstiegs."""
+    G = _g()
+    p = ls_params(cfg)
+    if p["sl_mode"] == "fixed" and p["sl_usd"] > 0 and st.get("avg_entry_price") and (st.get("total_coin_size") or 0) > 0:
+        st["ea_sl_price"] = G._gb_levels(target, st["avg_entry_price"], st["total_coin_size"], p_ea)[0]
+        G.debug_log(f"🛡️ Liquidity Scalping: SL nach Nachkauf auf die ganze Position neu gesetzt: {round(st['ea_sl_price'], 6)} ({p['sl_usd']:g} $ Verlust)")
+    elif p["sl_mode"] == "swing" and p["add_sl"] == "new" and st.get("ls_add_sl") is not None:
+        st["ea_sl_price"] = st["ls_add_sl"]
+        G.debug_log(f"🛡️ Liquidity Scalping: SL nach Nachkauf vom neuen Signal übernommen: {round(st['ea_sl_price'], 6)}")
+    elif p["sl_mode"] != "off":
+        G.debug_log(f"🛡️ Liquidity Scalping: SL bleibt nach Nachkauf bei {round(st['ea_sl_price'], 6) if st.get('ea_sl_price') else '-'} (SL des ersten Einstiegs)")
+    else:
+        G.debug_log("🛡️ Liquidity Scalping: SL ist aus")
+
+
 def ls_apply_levels(st, cfg, target, entry):
     """Live: SL und TP-Leiter des Signals setzen (kommen aus st["ls_lv"], gesetzt im Moment des Signals). Gibt die Leiter zurueck."""
     G = _g()
@@ -355,6 +373,7 @@ async def ls_step(symbol):
         if st["position"] == tri and ts[i] - (st.get("ls_last_in_ts") or 0) < p["min_gap"] * rs * 1000:
             continue            # Nachkauf zu früh: zwischen zwei Einstiegen müssen mindestens N Kerzen liegen
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
+        st["ls_add_sl"] = sl_            # SL des neuen Signals (fuer Nachkaeufe)
         before = (st["position"], st.get("ea_n"))
         G.debug_log(f"🧩 [{symbol}] Liquidity Scalping: {tri.upper()}-Signal{' (VOLL)' if sg['full'][i] else ''} @ {px} | SL {round(sl_, 6)} | TP {round(tp_, 6)}")
         await G._ea_signal(symbol, tri, False, False, px, None, "Kerzenschluss")
@@ -388,7 +407,8 @@ def _rules(p):
             + (f"SL = Swing der letzten 3 Kerzen ∓ ATR(14) × {p['sl_buf']:g}. " if p["sl_mode"] == "swing" else f"Fester SL: {p['sl_usd']:g} $ Verlust (auf den ersten Einstieg gerechnet, bleibt bei Nachkäufen). " if p["sl_mode"] == "fixed" and p["sl_usd"] > 0 else "KEIN SL (ausgeschaltet). ")
             + ("TP = die Linie auf der Gegenseite (Long: blaue, Short: rote Linie) zum Zeitpunkt des Signals. " if p["tp_mode"] == "line" else f"TP wie im Pine: die weiter entfernte von Gegenlinie und CRV {p['rr']:g}. ")
             + (f"TP1 ({p['tp1_pct']:g} % Teilverkauf) bei {p['tp1_at']:g} % des Weges zum TP" + (", danach SL auf den Einstieg. " if p["be"] else ". ") if p["tp1_pct"] > 0 else "Kein TP1. ")
-            + (f"Bis zu {p['max_entries']} Einstiege in dieselbe Richtung (mindestens {p['min_gap']} Kerzen Abstand): jedes weitere Signal kauft nach (SL/TP/TP1 bleiben die des ersten Einstiegs, der Durchschnittseinstieg wandert). " if p["max_entries"] > 1 else "Ein Einstieg je Position. ")
+            + (f"Bis zu {p['max_entries']} Einstiege in dieselbe Richtung (mindestens {p['min_gap']} Kerzen Abstand): jedes weitere Signal kauft nach (TP/TP1 bleiben die des ersten Einstiegs, der Durchschnittseinstieg wandert; "
+               + ("der feste SL wird auf die ganze Position neu gerechnet). " if p["sl_mode"] == "fixed" else "der SL kommt vom neuen Signal). " if p["add_sl"] == "new" and p["sl_mode"] == "swing" else "der SL bleibt der des ersten Einstiegs). ") if p["max_entries"] > 1 else "Ein Einstieg je Position. ")
             + {"ignore": "Ein Gegensignal während einer Position wird ignoriert, Ausstieg nur über SL/TP.",
                "close": "Ein Gegensignal schließt die Position (auch im Minus), ohne in die Gegenrichtung einzusteigen.",
                "flip": "Ein Gegensignal schließt die Position (auch im Minus) und dreht sie sofort in die Gegenrichtung."}[p["opp"]])

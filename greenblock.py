@@ -1586,6 +1586,8 @@ def _ea_params(cfg):
         "stack": str(cfg.get("ea_stack", "false")).lower() in ("1", "true", "yes", "on"), "max_entries": max(1, min(50, int(_fl(cfg, "ea_max_entries", 5)))),
         "opp_close": cfg.get("entry_mode") == "liq_scalp" and str(cfg.get("ls_opp", "close")) == "close",     # Liquidity Scalping: Gegensignal schliesst nur (kein Gegen-Einstieg)
         "min_gap": int(float(cfg.get("ls_min_gap", 10) or 0)) if cfg.get("entry_mode") == "liq_scalp" else 0,
+        "ls_sl_mode": str(cfg.get("ls_sl_mode", "swing")) if cfg.get("entry_mode") == "liq_scalp" else None,
+        "ls_add_sl": str(cfg.get("ls_add_sl", "new")),
         "keep_levels": cfg.get("entry_mode") == "liq_scalp",       # Liquidity Scalping: Nachkaeufe aendern SL/TP/TP1 des ersten Einstiegs nicht
         "keep_rest": cfg.get("entry_mode") in ("ema_target", "mf_winkel", "winkel_kombi"),     # EMA Target: ein einzelner Teil-TP schliesst NICHT den Rest
         "nm": "Hoss Kombi" if hk else "Liquidity Scalping" if cfg.get("entry_mode") == "liq_scalp" else "EMA Target" if cfg.get("entry_mode") == "ema_target" else "TMO Scalper" if cfg.get("entry_mode") == "tmo_scalper" else "MF Winkel" if cfg.get("entry_mode") == "mf_winkel" else "Winkel 3" if cfg.get("entry_mode") == "winkel3" else "Winkel Kombi" if cfg.get("entry_mode") == "winkel_kombi" else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
@@ -2059,7 +2061,10 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
                     nb_ = _gb_be_px(tri, st["avg_entry_price"], st["total_coin_size"], p)      # SL liegt schon auf dem Einstieg -> auf den neuen Durchschnitt nachziehen
                     if _better(tri, st.get("ea_sl_price"), nb_):
                         st["ea_sl_price"] = nb_
-                elif not p.get("keep_levels"):
+                elif p.get("keep_levels"):
+                    from liq_scalp import ls_add_levels
+                    ls_add_levels(st, cfg, tri, p)
+                else:
                     _ea_set_levels(st, cfg, tri, price)
             return
         if tri == pos or p["exit_mode"] != "flip":
@@ -2414,7 +2419,14 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                     nb_ = _gb_be_px(tri, position["entry"], position["size"], p)
                     if _better(tri, position["sl"], nb_):
                         position["sl"] = nb_
-                elif not p.get("keep_levels"):
+                elif p.get("keep_levels"):          # Liquidity Scalping: SL beim Nachkauf neu setzen (TP/TP1 bleiben die des ersten Einstiegs)
+                    if p.get("ls_sl_mode") == "fixed":
+                        position["sl"] = _gb_levels(tri, position["entry"], position["size"], p)[0]      # fester $-Wert bezieht sich auf die ganze aufgestockte Position
+                    elif p.get("ls_sl_mode") == "swing" and p.get("ls_add_sl") == "new" and sl_fn is not None:
+                        nsl_ = sl_fn(tri, price, i)
+                        if nsl_ is not None:
+                            position["sl"] = nsl_
+                else:
                     position["sl"] = _gb_levels(tri, position["entry"], position["size"], p)[0]      # fester SL bezieht sich auf die ganze (aufgestockte) Position
             continue
         if tri == position["dir"] or p["exit_mode"] != "flip":
