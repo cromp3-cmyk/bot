@@ -1516,7 +1516,7 @@ def _ea_cfg(cfg):
         c.update({
             "ea_resolution": cfg.get("ls_resolution", "5m"), "ea_alternate": "false", "ea_sl_usd": cfg.get("ls_sl_usd", 0) if str(cfg.get("ls_sl_mode", "swing")) == "fixed" else 0, "ea_tp_usd": 0, "ea_tp_mode": "single",
             "ea_be_trigger_usd": 0, "ea_be_plus_usd": 0, "ea_be_after_tp1": cfg.get("ls_be", "true"), "ea_sl_to_tp1_on_tp2": "false",
-            "ea_exit_mode": "sltp_only", "ea_direction": "both",
+            "ea_exit_mode": "sltp_only" if str(cfg.get("ls_opp", "close")) == "ignore" else "flip", "ea_direction": "both",
             "ea_stack": "true" if int(float(cfg.get("ls_max_entries", 3) or 1)) > 1 else "false", "ea_max_entries": cfg.get("ls_max_entries", 3),
             "ea_instant": "false", "ea_invert": "false", "ea_heikin": "false", "ea_always_in": "off", "ea_exit_deg": 0, "ea_be_deg": 0, "ea_be_half": "false", "ea_trail_usd": 0, "ea_stall_bars": 0,
         })
@@ -1584,6 +1584,7 @@ def _ea_params(cfg):
     return {
         "hk": hk,
         "stack": str(cfg.get("ea_stack", "false")).lower() in ("1", "true", "yes", "on"), "max_entries": max(1, min(50, int(_fl(cfg, "ea_max_entries", 5)))),
+        "opp_close": cfg.get("entry_mode") == "liq_scalp" and str(cfg.get("ls_opp", "close")) == "close",     # Liquidity Scalping: Gegensignal schliesst nur (kein Gegen-Einstieg)
         "keep_levels": cfg.get("entry_mode") == "liq_scalp",       # Liquidity Scalping: Nachkaeufe aendern SL/TP/TP1 des ersten Einstiegs nicht
         "keep_rest": cfg.get("entry_mode") in ("ema_target", "mf_winkel", "winkel_kombi"),     # EMA Target: ein einzelner Teil-TP schliesst NICHT den Rest
         "nm": "Hoss Kombi" if hk else "Liquidity Scalping" if cfg.get("entry_mode") == "liq_scalp" else "EMA Target" if cfg.get("entry_mode") == "ema_target" else "TMO Scalper" if cfg.get("entry_mode") == "tmo_scalper" else "MF Winkel" if cfg.get("entry_mode") == "mf_winkel" else "Winkel 3" if cfg.get("entry_mode") == "winkel3" else "Winkel Kombi" if cfg.get("entry_mode") == "winkel_kombi" else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
@@ -2062,15 +2063,15 @@ async def _ea_signal(symbol, tri, xl_i, xs_i, price, ang_val, how="Kerzenschluss
             return
         if tri == pos or p["exit_mode"] != "flip":
             return
-        if _ea_allowed(tri, p):
+        if _ea_allowed(tri, p) and not p.get("opp_close"):
             debug_log(f"🔄 [{symbol}] {nm} Wechsel ({how}): {pos.upper()} -> {tri.upper()} ({lbl}) @ {price}")
             if await execute_reverse(symbol, price, "EA-FLIP", size_multiplier=1.0):
                 _ea_clear_levels(st)
                 _ea_set_levels(st, cfg, tri, price)
                 st["ea_n"] = 1
         else:
-            debug_log(f"🚪 [{symbol}] {nm} Gegensignal (Richtung gesperrt): {pos.upper()} schließen @ {price}")
-            await execute_exit(symbol, price, "EA-EXIT-DIR")
+            debug_log(f"🚪 [{symbol}] {nm} Gegensignal{'' if p.get('opp_close') else ' (Richtung gesperrt)'}: {pos.upper()} schließen @ {price}")
+            await execute_exit(symbol, price, "EA-GEGENSIGNAL" if p.get("opp_close") else "EA-EXIT-DIR")
             if st["position"] is None:
                 _ea_clear_levels(st)
         return
@@ -2416,8 +2417,8 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
             continue
         if tri == position["dir"] or p["exit_mode"] != "flip":
             continue
-        ok = _ea_allowed(tri, p)
-        _bt_close_x(trades, position["dir"], position["entry"], price, position["size"], i, position["entry_i"], "EA-FLIP" if ok else "EA-EXIT-DIR", ts=ts)
+        ok = _ea_allowed(tri, p) and not p.get("opp_close")
+        _bt_close_x(trades, position["dir"], position["entry"], price, position["size"], i, position["entry_i"], "EA-FLIP" if ok else "EA-GEGENSIGNAL" if p.get("opp_close") else "EA-EXIT-DIR", ts=ts)
         position = open_pos(tri, price, i) if ok else None
     if position is not None:
         _bt_close_x(trades, position["dir"], position["entry"], c[n - 1], position["size"], n - 1, position["entry_i"], "END-OF-BACKTEST", ts=ts)

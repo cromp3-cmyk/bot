@@ -47,6 +47,7 @@ def ls_params(cfg):
     d = str(cfg.get("ls_direction", "both"))
     tm = str(cfg.get("ls_tp_mode", "line"))
     sm = str(cfg.get("ls_sl_mode", "swing"))
+    op = str(cfg.get("ls_opp", "close"))
     return {
         "tf": M._tf(cfg, "ls_resolution", "5m"),
         "direction": d if d in ("both", "long", "short") else "both",
@@ -59,6 +60,7 @@ def ls_params(cfg):
         "green": M._f(cfg, "ls_green", 65.0), "red": M._f(cfg, "ls_red", 35.0),
         "rr": max(0.5, M._f(cfg, "ls_rr", 3.0)), "sl_buf": max(0.0, M._f(cfg, "ls_sl_buf", 0.2)),
         "sl_mode": sm if sm in ("swing", "fixed", "off") else "swing", "sl_usd": max(0.0, M._f(cfg, "ls_sl_usd", 0.0)),
+        "opp": op if op in ("ignore", "close", "flip") else "close",
         "tp_mode": tm if tm in ("line", "pine") else "line",
         "tp1_pct": max(0.0, min(99.0, M._f(cfg, "ls_tp1_pct", 50.0))),       # Teilverkauf in % (0 = kein TP1)
         "tp1_at": max(1.0, min(99.0, M._f(cfg, "ls_tp1_at", 50.0))),         # TP1 liegt bei X % des Weges Einstieg -> TP (50 = Mitte)
@@ -348,7 +350,7 @@ async def ls_step(symbol):
         if tri is None or sg["lv"][i] is None:
             continue
         sl_, tp_ = sg["lv"][i]
-        if st["position"] is None:          # nur der ERSTE Einstieg setzt SL/TP; Nachkaeufe behalten sie
+        if st["position"] is None or st["position"] != tri:          # nur der ERSTE Einstieg (bzw. der Gegen-Einstieg beim Drehen) setzt SL/TP; Nachkaeufe behalten sie
             st["ls_lv"] = {"dir": tri, "sl": sl_, "tp": tp_}
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
         G.debug_log(f"🧩 [{symbol}] Liquidity Scalping: {tri.upper()}-Signal{' (VOLL)' if sg['full'][i] else ''} @ {px} | SL {round(sl_, 6)} | TP {round(tp_, 6)}")
@@ -382,7 +384,9 @@ def _rules(p):
             + ("TP = die Linie auf der Gegenseite (Long: blaue, Short: rote Linie) zum Zeitpunkt des Signals. " if p["tp_mode"] == "line" else f"TP wie im Pine: die weiter entfernte von Gegenlinie und CRV {p['rr']:g}. ")
             + (f"TP1 ({p['tp1_pct']:g} % Teilverkauf) bei {p['tp1_at']:g} % des Weges zum TP" + (", danach SL auf den Einstieg. " if p["be"] else ". ") if p["tp1_pct"] > 0 else "Kein TP1. ")
             + (f"Bis zu {p['max_entries']} Einstiege in dieselbe Richtung: jedes weitere Signal kauft nach (SL/TP/TP1 bleiben die des ersten Einstiegs, der Durchschnittseinstieg wandert). " if p["max_entries"] > 1 else "Ein Einstieg je Position. ")
-            + "Kein Wechsel: ein Gegensignal während einer Position wird ignoriert, Ausstieg nur über SL/TP.")
+            + {"ignore": "Ein Gegensignal während einer Position wird ignoriert, Ausstieg nur über SL/TP.",
+               "close": "Ein Gegensignal schließt die Position (auch im Minus), ohne in die Gegenrichtung einzusteigen.",
+               "flip": "Ein Gegensignal schließt die Position (auch im Minus) und dreht sie sofort in die Gegenrichtung."}[p["opp"]])
 
 
 async def _load(symbol, cfg, p, days):
@@ -451,13 +455,15 @@ def _marks(ts, sg, trades, p, t_first):
                 continue
             seen.add(k_)
             marks.append({"time": ts[a_["i"]] // 1000, "kind": d, "price": a_["price"], "text": "+"})
-        x_ts = t.get("exit_ts")
+        x_ts = ts[t["i"]] if t.get("i") is not None and t["i"] < len(ts) else None     # Ausstiegskerze (Index "i" des Trades)
         if not x_ts or (x_ts // 1000) < t_first:
             continue
         r = str(t.get("reason", ""))
         if r.startswith("EA-SL") or r.startswith("EA-BREAKEVEN"):
             txt = "SL = Einstieg" if r.startswith("EA-BREAKEVEN") else "SL"
             marks.append({"time": x_ts // 1000, "kind": "bk_sl", "dir": d, "price": t["exit"], "text": txt})
+        elif r.startswith("EA-GEGENSIGNAL") or r.startswith("EA-FLIP"):
+            marks.append({"time": x_ts // 1000, "kind": "exit_x", "dir": d, "price": t["exit"], "text": "Gegensignal"})
         elif r.startswith("EA-TP"):
             has1 = p["tp1_pct"] > 0
             is_tp1 = has1 and r.startswith("EA-TP1")
