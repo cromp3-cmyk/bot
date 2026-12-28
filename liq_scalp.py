@@ -13,7 +13,7 @@ Abweichungen / Ergaenzungen (laut Wunsch des Nutzers):
   * TP1 (Teilverkauf) in der Mitte zwischen Einstieg und TP, danach SL auf den Einstieg.
   * Mehrere Einstiege in dieselbe Richtung (Standard max. 3): SL/TP/TP1 bleiben die des ERSTEN Einstiegs, nur der Durchschnittseinstieg wandert.
   * Alle Zeitrahmen (5 Sek ... 4 Std).
-Nicht enthalten: die Coinbase-Premium-Quelle des Histogramms (nur Volumen-Delta aus den Binance-Kerzen).
+Histogramm-Quelle wie im Pine: Auto (Coinbase-Premium, wenn der Coin auf Coinbase gehandelt wird, sonst Volumen-Delta) / Coinbase-Premium / Volumen-Delta.
 Die Positionsverwaltung laeuft ueber die gemeinsame EMA-Winkel-Engine aus greenblock.py (exit_mode "sltp_only": kein Wechsel, Ausstieg nur ueber SL/TP).
 """
 import asyncio
@@ -61,6 +61,7 @@ def ls_params(cfg):
         "rr": max(0.5, M._f(cfg, "ls_rr", 3.0)), "sl_buf": max(0.0, M._f(cfg, "ls_sl_buf", 0.2)),
         "sl_mode": sm if sm in ("swing", "fixed", "off") else "swing", "sl_usd": max(0.0, M._f(cfg, "ls_sl_usd", 0.0)),
         "add_sl": "keep" if str(cfg.get("ls_add_sl", "new")) == "keep" else "new",
+        "hist_src": str(cfg.get("ls_hist_src", "auto")) if str(cfg.get("ls_hist_src", "auto")) in ("auto", "premium", "delta") else "auto",
         "opp": op if op in ("ignore", "close", "flip") else "close",
         "tp_mode": tm if tm in ("line", "pine") else "line",
         "tp1_pct": max(0.0, min(99.0, M._f(cfg, "ls_tp1_pct", 50.0))),       # Teilverkauf in % (0 = kein TP1)
@@ -79,6 +80,159 @@ def ls_warm(p):
 
 def _counts(p, n1):
     return ls_warm(p) + n1 + 5
+
+
+# ----------------------------------------------------------------------------
+# Coinbase-Premium (Pine: (Coinbase USD - Binance USDT) / Binance * 100, je Kerze der Schlusskurs)
+# ----------------------------------------------------------------------------
+_CB = {"prods": None, "t": 0.0, "rows": {}, "bad": {}}
+_CB_URL = "https://api.exchange.coinbase.com"
+_CB_GRAN = (60, 300, 900, 3600, 21600, 86400)
+
+
+def _cb_base(symbol):
+    """Binance-Symbol -> (Coinbase-Basiswaehrung, Faktor); 1000PEPE -> (PEPE, 1000)."""
+    s = str(symbol).upper().replace(".P", "").replace("-", "").replace("_", "").replace("/", "")
+    for q in ("USDT", "USDC", "BUSD", "USD", "PERP"):
+        if s.endswith(q) and len(s) > len(q):
+            s = s[:-len(q)]
+            break
+    mult = 1
+    for pre, m in (("1000000", 1_000_000), ("1000", 1000)):
+        if s.startswith(pre) and len(s) > len(pre):
+            s, mult = s[len(pre):], m
+            break
+    return s, mult
+
+
+def _cb_gran(rs):
+    g = 60
+    for x in _CB_GRAN:
+        if x <= rs and rs % x == 0:
+            g = x
+    return g
+
+
+async def _cb_products():
+    """Alle online gehandelten USD-Maerkte bei Coinbase (6 h Zwischenspeicher) -> Menge der Basiswaehrungen oder None."""
+    import aiohttp
+    now = time.time()
+    if _CB["prods"] is not None and now - _CB["t"] < 6 * 3600:
+        return _CB["prods"]
+    if _CB["prods"] is None and now - _CB.get("fail", 0.0) < 120:
+        return None
+    try:
+        async with aiohttp.ClientSession() as sess:
+            async with sess.get(_CB_URL + "/products", timeout=aiohttp.ClientTimeout(total=20)) as r:
+                if r.status != 200:
+                    raise RuntimeError(r.status)
+                data = await r.json()
+        _CB["prods"] = {d["base_currency"].upper() for d in data if str(d.get("quote_currency", "")).upper() == "USD" and str(d.get("status", "online")) == "online" and not d.get("trading_disabled")}
+        _CB["t"] = now
+    except Exception:
+        _CB["fail"] = now
+        return _CB["prods"]          # alte Liste weiter benutzen, falls vorhanden
+    return _CB["prods"]
+
+
+async def _cb_fetch(prod, g, start_ms, end_ms):
+    """Coinbase-Kerzen (Schlusskurse) fuer start..end -> dict {Startzeit_ms: close}; None bei Fehler. Zwischenspeicher: danach nur neue Kerzen."""
+    import aiohttp
+    from datetime import datetime, timezone
+    step = g * 1000
+    key = (prod, g)
+    c = _CB["rows"].get(key)
+    req_lo = start_ms
+    if c and min(c["lo"], c.get("rlo", c["lo"])) <= start_ms + step and c["hi"] >= end_ms - 6 * 3600_000:
+        start_ms = max(start_ms, c["hi"] - 3 * step)
+    starts = list(range(int(start_ms // step * step), int(end_ms), 300 * step))
+    if len(starts) > 700:
+        return None
+    rows = {}
+    iso = lambda ms: datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    async def one(sess, s0):
+        params = {"granularity": g, "start": iso(s0), "end": iso(min(s0 + 300 * step - 1000, int(end_ms)))}
+        for attempt in range(4):
+            try:
+                async with sess.get(f"{_CB_URL}/products/{prod}/candles", params=params, timeout=aiohttp.ClientTimeout(total=20)) as r:
+                    if r.status == 429:
+                        await asyncio.sleep(1.0 + attempt)
+                        continue
+                    if r.status != 200:
+                        return None
+                    return await r.json()
+            except Exception:
+                await asyncio.sleep(0.5)
+        return None
+
+    try:
+        async with aiohttp.ClientSession(headers={"User-Agent": "lighter-bot"}) as sess:
+            for b in range(0, len(starts), 4):
+                res = await asyncio.gather(*[one(sess, s0) for s0 in starts[b:b + 4]])
+                for data in res:
+                    if data is None or not isinstance(data, list):
+                        return None
+                    for k in data:
+                        rows[int(k[0]) * 1000] = float(k[4])
+                if len(starts) > 8:
+                    await asyncio.sleep(0.25)
+    except Exception:
+        return None
+    if not rows:
+        return c["d"] if c else None          # keine neuen Handelsminuten: Zwischenspeicher reicht
+    if c is None:
+        c = _CB["rows"][key] = {"d": {}, "lo": min(rows), "hi": max(rows)}
+    c["d"].update(rows)
+    c["rlo"] = min(c.get("rlo", req_lo), req_lo)
+    c["lo"], c["hi"] = min(c["lo"], min(rows)), max(c["hi"], max(rows))
+    if len(c["d"]) > 250_000:
+        for t in sorted(c["d"])[:len(c["d"]) - 200_000]:
+            del c["d"][t]
+        c["lo"] = min(c["d"])
+    return c["d"]
+
+
+async def cb_premium(symbol, ts, closes, rs):
+    """Coinbase-Premium in % je Kerze (Liste, NaN wo keine Daten) oder None, wenn der Coin dort nicht gehandelt wird bzw. die Daten fehlen."""
+    import bisect
+    base, mult = _cb_base(symbol)
+    prods = await _cb_products()
+    if not prods or base not in prods:
+        return None
+    if time.time() - _CB["bad"].get(base, 0.0) < 600:
+        return None
+    g = _cb_gran(rs)
+    prod = base + "-USD"
+    d = await _cb_fetch(prod, g, ts[0] + rs * 1000 - g * 1000 - 2 * g * 1000, ts[-1] + rs * 1000)
+    if not d:
+        _CB["bad"][base] = time.time()
+        return None
+    keys = sorted(d)
+    out = [NAN] * len(ts)
+    for i in range(len(ts)):
+        j = bisect.bisect_right(keys, ts[i] + (rs - g) * 1000) - 1
+        bn = closes[i]
+        if j >= 0 and bn and bn > 0:
+            out[i] = (d[keys[j]] * mult - bn) / bn * 100.0
+    ok = sorted(x for x in out if x == x)
+    if len(ok) < max(30, len(ts) * 0.5) or abs(ok[len(ok) // 2]) > 5.0:       # kaum Daten oder unplausibel (z.B. anderer Preismassstab)
+        _CB["bad"][base] = time.time()
+        return None
+    return out
+
+
+async def with_premium(symbol, cfg, p, bg):
+    """bg um die Premium-Reihe erweitern (7. Element) -> (bg, Quelle 'Coinbase-Premium' | 'Volumen-Delta')."""
+    bg = tuple(bg[:6])
+    if p["hist_src"] == "delta":
+        return bg + (None,), "Volumen-Delta"
+    try:
+        prem = await cb_premium(symbol, bg[0], bg[4], M._tfs(p["tf"]))
+    except Exception:
+        prem = None
+    return bg + (prem,), ("Coinbase-Premium" if prem is not None else "Volumen-Delta")
+
 
 
 # ----------------------------------------------------------------------------
@@ -139,8 +293,8 @@ def _roll_ms(x, L):
     return mean, std
 
 
-def _hist(bg, norm):
-    """Histogramm-Score 0-100 (Pine: Volumen-Delta-Zweig)."""
+def _hist(bg, norm, src="delta"):
+    """Histogramm-Score 0-100 (Pine: Coinbase-Premium oder Volumen-Delta; Auto: Premium, sobald es Daten gibt)."""
     h, l, c, v = bg[2], bg[3], bg[4], bg[5]
     n = len(c)
     delta = [0.0] * n
@@ -164,6 +318,14 @@ def _hist(bg, norm):
     for i in range(n):
         if sd[i] == sd[i] and sc[i] == sc[i] and sd[i] > 0 and sc[i] > 0:
             raw[i] = (drat[i] - md[i]) / sd[i] - (chg[i] - mc[i]) / sc[i]
+    prem = bg[6] if len(bg) > 6 else None
+    if prem is not None and src != "delta":
+        has = False
+        for i in range(n):
+            if prem[i] == prem[i]:
+                has = True
+            if src == "premium" or has:         # Auto: ab der ersten Premium-Kerze (Pine: hasCb)
+                raw[i] = prem[i]
     fast = _ema_na(raw, 5)
     avg, dev = _roll_ms(raw, norm)
     score = [NAN] * n
@@ -207,7 +369,7 @@ def ls_signals(bg, p, cache=None):
     ml = _cached(cache, ("ml", p["major_len"], sm), lambda: _ema_na(_sh1(_rext(l, p["major_len"], False)), sm))
     rh = _cached(cache, ("rh", p["range_len"]), lambda: _sh1(_rext(h, p["range_len"], True)))
     rl = _cached(cache, ("rl", p["range_len"]), lambda: _sh1(_rext(l, p["range_len"], False)))
-    score = _cached(cache, ("score", p["norm_len"]), lambda: _hist(bg, p["norm_len"]))
+    score = _cached(cache, ("score", p["norm_len"], p["hist_src"]), lambda: _hist(bg, p["norm_len"], p["hist_src"]))
     atr = _cached(cache, ("atr",), lambda: _atr14(bg))
     sw_lo = _cached(cache, ("swlo",), lambda: _rext(l, 3, False))
     sw_hi = _cached(cache, ("swhi",), lambda: _rext(h, 3, True))
@@ -338,6 +500,10 @@ async def ls_step(symbol):
         st["ls_ft"] = now
         bg = await M._fetch(symbol, cfg, p["tf"], _counts(p, 40))
         if bg and len(bg[4]) > ls_warm(p) + 3:
+            bg, hsrc = await with_premium(symbol, cfg, p, bg)
+            if hsrc != st.get("ls_hsrc"):
+                st["ls_hsrc"] = hsrc
+                G.debug_log(f"📊 [{symbol}] Liquidity Scalping: Histogramm-Quelle = {hsrc}")
             ts, c = bg[0], bg[4]
             age = (now * 1000 - ts[-1]) / 1000 - rs
             plausible = price is None or not c[-1] or abs(c[-1] - price) / price * 100 <= 2.0
@@ -432,6 +598,8 @@ async def _load(symbol, cfg, p, days):
     if not vd:
         return None, "Keine Kerzen mit Volumen erhalten (Liquidity Scalping braucht Volumen, Quelle: Binance).", ""
     bg = tuple(list(x)[:-1] for x in vd[:6])
+    bg, hsrc = await with_premium(symbol, cfg, p, bg)
+    note += f"Histogramm-Quelle: {hsrc}" + (" (Coinbase-Daten für diesen Coin nicht verfügbar)" if hsrc == "Volumen-Delta" and p["hist_src"] != "delta" else "") + ". "
     if len(bg[4]) < w + 60:
         return None, f"Zu wenig Kerzen für die Einlaufzeit (nötig ≥ {w + 60}, erhalten {len(bg[4])}). Mehr Tage oder einen kleineren Zeitrahmen wählen.", ""
     if len(bg[4]) < want * 0.95:
@@ -503,6 +671,7 @@ async def ls_chart_payload(symbol, cfg, tf):
     bg = await M._fetch(symbol, cfg, p["tf"], _counts(p, 500 if p["tf"] in M.SEC_TF else 1000))
     if not bg or len(bg[4]) < ls_warm(p) + 5:
         return None
+    bg, _hs = await with_premium(symbol, cfg, p, bg)
     sg = await asyncio.to_thread(ls_signals, bg, p, None)
     ts, o, h, l, c = bg[:5]
     m = len(c)
