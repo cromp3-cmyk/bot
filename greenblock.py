@@ -1585,6 +1585,7 @@ def _ea_params(cfg):
         "hk": hk,
         "stack": str(cfg.get("ea_stack", "false")).lower() in ("1", "true", "yes", "on"), "max_entries": max(1, min(50, int(_fl(cfg, "ea_max_entries", 5)))),
         "opp_close": cfg.get("entry_mode") == "liq_scalp" and str(cfg.get("ls_opp", "close")) == "close",     # Liquidity Scalping: Gegensignal schliesst nur (kein Gegen-Einstieg)
+        "min_gap": int(float(cfg.get("ls_min_gap", 10) or 0)) if cfg.get("entry_mode") == "liq_scalp" else 0,
         "keep_levels": cfg.get("entry_mode") == "liq_scalp",       # Liquidity Scalping: Nachkaeufe aendern SL/TP/TP1 des ersten Einstiegs nicht
         "keep_rest": cfg.get("entry_mode") in ("ema_target", "mf_winkel", "winkel_kombi"),     # EMA Target: ein einzelner Teil-TP schliesst NICHT den Rest
         "nm": "Hoss Kombi" if hk else "Liquidity Scalping" if cfg.get("entry_mode") == "liq_scalp" else "EMA Target" if cfg.get("entry_mode") == "ema_target" else "TMO Scalper" if cfg.get("entry_mode") == "tmo_scalper" else "MF Winkel" if cfg.get("entry_mode") == "mf_winkel" else "Winkel 3" if cfg.get("entry_mode") == "winkel3" else "Winkel Kombi" if cfg.get("entry_mode") == "winkel_kombi" else "PHENOMENON" if cfg.get("entry_mode") == "phenomenon" else "Recovery Zones" if cfg.get("entry_mode") == "recovery_zones" else "EMA Winkel",
@@ -2401,7 +2402,8 @@ def _ea_simulate(candles, cfg, p, sig=None, start_i=None, lv_fn=None, half_fn=No
                 position = open_pos(tri, price, i)
             continue
         if tri == position["dir"] and p.get("stack"):        # Aufstocken: jedes weitere Signal in dieselbe Richtung kauft nach (gewichteter Durchschnitt)
-            if position["n"] < p["max_entries"]:
+            if position["n"] < p["max_entries"] and i - position.get("last_i", position["entry_i"]) >= p.get("min_gap", 0):      # Mindestabstand in Kerzen zwischen zwei Einstiegen
+                position["last_i"] = i
                 add = (margin * leverage) / price
                 position["entry"] = (position["entry"] * position["size"] + price * add) / (position["size"] + add)
                 position["size"] += add

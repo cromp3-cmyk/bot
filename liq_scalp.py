@@ -65,7 +65,7 @@ def ls_params(cfg):
         "tp1_pct": max(0.0, min(99.0, M._f(cfg, "ls_tp1_pct", 50.0))),       # Teilverkauf in % (0 = kein TP1)
         "tp1_at": max(1.0, min(99.0, M._f(cfg, "ls_tp1_at", 50.0))),         # TP1 liegt bei X % des Weges Einstieg -> TP (50 = Mitte)
         "be": M._on(cfg, "ls_be", "true"),
-        "max_entries": max(1, min(20, int(M._f(cfg, "ls_max_entries", 3)))),
+        "max_entries": max(1, min(20, int(M._f(cfg, "ls_max_entries", 3)))), "min_gap": max(0, min(5000, int(M._f(cfg, "ls_min_gap", 10)))),
     }
 
 
@@ -352,9 +352,14 @@ async def ls_step(symbol):
         sl_, tp_ = sg["lv"][i]
         if st["position"] is None or st["position"] != tri:          # nur der ERSTE Einstieg (bzw. der Gegen-Einstieg beim Drehen) setzt SL/TP; Nachkaeufe behalten sie
             st["ls_lv"] = {"dir": tri, "sl": sl_, "tp": tp_}
+        if st["position"] == tri and ts[i] - (st.get("ls_last_in_ts") or 0) < p["min_gap"] * rs * 1000:
+            continue            # Nachkauf zu früh: zwischen zwei Einstiegen müssen mindestens N Kerzen liegen
         px = price if (i == len(ts) - 1 and price is not None) else c[i]
+        before = (st["position"], st.get("ea_n"))
         G.debug_log(f"🧩 [{symbol}] Liquidity Scalping: {tri.upper()}-Signal{' (VOLL)' if sg['full'][i] else ''} @ {px} | SL {round(sl_, 6)} | TP {round(tp_, 6)}")
         await G._ea_signal(symbol, tri, False, False, px, None, "Kerzenschluss")
+        if st["position"] is not None and (st["position"], st.get("ea_n")) != before:
+            st["ls_last_in_ts"] = ts[i]
 
 
 # ----------------------------------------------------------------------------
@@ -383,7 +388,7 @@ def _rules(p):
             + (f"SL = Swing der letzten 3 Kerzen ∓ ATR(14) × {p['sl_buf']:g}. " if p["sl_mode"] == "swing" else f"Fester SL: {p['sl_usd']:g} $ Verlust (auf den ersten Einstieg gerechnet, bleibt bei Nachkäufen). " if p["sl_mode"] == "fixed" and p["sl_usd"] > 0 else "KEIN SL (ausgeschaltet). ")
             + ("TP = die Linie auf der Gegenseite (Long: blaue, Short: rote Linie) zum Zeitpunkt des Signals. " if p["tp_mode"] == "line" else f"TP wie im Pine: die weiter entfernte von Gegenlinie und CRV {p['rr']:g}. ")
             + (f"TP1 ({p['tp1_pct']:g} % Teilverkauf) bei {p['tp1_at']:g} % des Weges zum TP" + (", danach SL auf den Einstieg. " if p["be"] else ". ") if p["tp1_pct"] > 0 else "Kein TP1. ")
-            + (f"Bis zu {p['max_entries']} Einstiege in dieselbe Richtung: jedes weitere Signal kauft nach (SL/TP/TP1 bleiben die des ersten Einstiegs, der Durchschnittseinstieg wandert). " if p["max_entries"] > 1 else "Ein Einstieg je Position. ")
+            + (f"Bis zu {p['max_entries']} Einstiege in dieselbe Richtung (mindestens {p['min_gap']} Kerzen Abstand): jedes weitere Signal kauft nach (SL/TP/TP1 bleiben die des ersten Einstiegs, der Durchschnittseinstieg wandert). " if p["max_entries"] > 1 else "Ein Einstieg je Position. ")
             + {"ignore": "Ein Gegensignal während einer Position wird ignoriert, Ausstieg nur über SL/TP.",
                "close": "Ein Gegensignal schließt die Position (auch im Minus), ohne in die Gegenrichtung einzusteigen.",
                "flip": "Ein Gegensignal schließt die Position (auch im Minus) und dreht sie sofort in die Gegenrichtung."}[p["opp"]])
